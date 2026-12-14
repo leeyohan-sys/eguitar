@@ -646,12 +646,12 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   </button>
                 </div>
 
-                <div className="mt-3 flex items-center justify-center gap-1.5">
+                <div className="mt-3 flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => update({ loop: !state.loop })}
                     className={[
-                      'inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold',
+                      'inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold',
                       state.loop
                         ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
                         : 'border-stone-700 text-stone-400',
@@ -660,11 +660,8 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                     <Repeat size={14} />
                     반복
                   </button>
-                </div>
-
-                {/* 재생 속도 슬라이더 (음높이 유지) */}
-                <div className="mt-3 flex items-center gap-2">
-                  <span className="shrink-0 text-[11px] text-stone-500">속도</span>
+                  {/* 재생 속도 슬라이더 (음높이 유지) */}
+                  <span className="ml-1 shrink-0 text-[11px] text-stone-500">속도</span>
                   <button
                     type="button"
                     onClick={() => update({ speed: clampSpeed(state.speed - SPEED_STEP) })}
