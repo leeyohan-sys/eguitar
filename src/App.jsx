@@ -91,6 +91,24 @@ function toDateKey(date) {
   return `${y}-${m}-${d}`
 }
 
+/** 달력 상세 보기에 쓰는 연습 기록 객체 생성 */
+const PRACTICE_STEP_TITLES = ['Stroke Practice', 'Scale Practice', 'Melody Line Playing', 'Free Practice']
+function buildPracticeLog(durationsMin, completedAt = Date.now()) {
+  const mins = Array.isArray(durationsMin)
+    ? durationsMin.map((v) => Math.round(Number(v)) || 0)
+    : []
+  return {
+    completedAt,
+    totalMinutes: mins.reduce((a, b) => a + b, 0),
+    stepDurationsMin: [...mins],
+    steps: mins.map((minutes, id) => ({
+      id,
+      title: PRACTICE_STEP_TITLES[id] || `Step ${id + 1}`,
+      minutes,
+    })),
+  }
+}
+
 /** YYYY-MM-DD 키를 보기 좋은 날짜 문자열로 변환 */
 function formatDateLabel(dateKey) {
   if (!dateKey) return ''
@@ -742,8 +760,25 @@ async function ensureNotificationPermission() {
 }
 
 export default function App() {
-  const today = useMemo(() => new Date(), [])
+  // 앱을 켜 둔 채 자정이 지나도 '오늘'이 갱신되도록 상태로 관리
+  const [today, setToday] = useState(() => new Date())
   const todayKey = toDateKey(today)
+  useEffect(() => {
+    const refresh = () => {
+      setToday((prev) => {
+        const now = new Date()
+        return toDateKey(now) === toDateKey(prev) ? prev : now
+      })
+    }
+    const id = setInterval(refresh, 60 * 1000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
   const melodyGuide = getMelodyGuide(today.getDate())
   const melodyChords = useMemo(
     () => getMelodyChordsForDay(today.getDate()),
@@ -844,6 +879,7 @@ export default function App() {
   const isTodayDone = completedDates.includes(todayKey)
   const isTodayDoneRef = useRef(isTodayDone)
   isTodayDoneRef.current = isTodayDone
+  const markDateCompleteRef = useRef(() => {})
 
   /** IndexedDB에서 저장 데이터 불러오기 (기존 localStorage 데이터 자동 이전) */
   useEffect(() => {
@@ -855,10 +891,28 @@ export default function App() {
       loadStepDurations(),
       loadPracticeLogs(),
     ])
-      .then(([images, dates, _timer, durations, logs]) => {
+      .then(([images, dates, savedTimer, durations, logs]) => {
         if (cancelled) return
         const nextDurations = normalizeStepDurations(durations)
         const nextSchedule = buildStepSchedule(nextDurations)
+        // 앱이 닫혀 있는 동안 타이머가 끝났다면 끝난 날짜로 연습 완료 기록
+        if (
+          savedTimer &&
+          savedTimer.running &&
+          typeof savedTimer.endAt === 'number' &&
+          savedTimer.endAt <= Date.now()
+        ) {
+          const finishedKey = toDateKey(new Date(savedTimer.endAt))
+          if (!dates.includes(finishedKey)) {
+            dates = [...dates, finishedKey]
+            void saveCompletedDates(dates)
+          }
+          if (!logs[finishedKey]) {
+            const log = buildPracticeLog(nextDurations, savedTimer.endAt)
+            logs = { ...logs, [finishedKey]: log }
+            void savePracticeLog(finishedKey, log)
+          }
+        }
         setStepDurationsMin(nextDurations)
         // 예전 기본값에서 바뀐 경우 IndexedDB에도 반영
         if (
@@ -942,9 +996,8 @@ export default function App() {
       setRunning(false)
       setEndAt(null)
       setRemaining(0)
-      if (!isTodayDoneRef.current) {
-        setShowCompleteSuggest(true)
-      }
+      // 세션이 끝까지 진행되면 버튼을 누르지 않아도 끝난 날짜로 자동 완료 기록
+      markDateCompleteRef.current(toDateKey(new Date(endAt)), endAt)
     }
   }, [running, endAt, processStepEnds])
 
@@ -1252,36 +1305,49 @@ export default function App() {
     notifiedRef.current = already
   }
 
-  const markTodayComplete = useCallback(() => {
-    if (isTodayDone) return
-    const sessionTotalMinutes = Math.round(totalSeconds / 60)
+  /** 특정 날짜를 연습 완료로 기록 (오늘·지난 날짜 모두) */
+  const markDateComplete = useCallback(
+    (dateKey, completedAt = Date.now(), { celebrate = true } = {}) => {
+      if (!dateKey) return
+      setCompletedDates((prev) => {
+        if (prev.includes(dateKey)) return prev
+        const next = [...prev, dateKey]
+        saveCompletedDates(next)
+        return next
+      })
+      // 날짜별 연습 기록 저장 (달력 상세 보기용), 기존 기록은 유지
+      const log = buildPracticeLog(stepDurationsMin, completedAt)
+      setPracticeLogs((prev) => {
+        if (prev[dateKey]) return prev
+        void savePracticeLog(dateKey, log)
+        return { ...prev, [dateKey]: log }
+      })
+      setShowCompleteSuggest(false)
+      if (celebrate) setShowCelebrate(true)
+    },
+    [stepDurationsMin],
+  )
+  markDateCompleteRef.current = markDateComplete
+
+  /** 특정 날짜의 연습 완료 표시 해제 */
+  const unmarkDateComplete = useCallback((dateKey) => {
     setCompletedDates((prev) => {
-      if (prev.includes(todayKey)) return prev
-      const next = [...prev, todayKey]
+      if (!prev.includes(dateKey)) return prev
+      const next = prev.filter((d) => d !== dateKey)
       saveCompletedDates(next)
       return next
     })
-    // 날짜별 연습 기록 저장 (달력 상세 보기용)
-    const log = {
-      completedAt: Date.now(),
-      totalMinutes: sessionTotalMinutes,
-      stepDurationsMin: [...stepDurationsMin],
-      steps: steps.map((s) => ({ id: s.id, title: s.title, minutes: s.durationMin })),
-    }
-    setPracticeLogs((prev) => ({ ...prev, [todayKey]: log }))
-    void savePracticeLog(todayKey, log)
-    setShowCompleteSuggest(false)
-    setShowCelebrate(true)
-  }, [isTodayDone, todayKey, totalSeconds, stepDurationsMin, steps])
+  }, [])
+
+  const markTodayComplete = useCallback(() => {
+    if (isTodayDone) return
+    markDateComplete(todayKey)
+  }, [isTodayDone, todayKey, markDateComplete])
 
   const unmarkTodayComplete = useCallback(() => {
     if (!isTodayDone) return
-    setCompletedDates((prev) => {
-      const next = prev.filter((d) => d !== todayKey)
-      saveCompletedDates(next)
-      return next
-    })
-  }, [isTodayDone, todayKey])
+    unmarkDateComplete(todayKey)
+  }, [isTodayDone, todayKey, unmarkDateComplete])
 
   const calendarCells = useMemo(() => {
     const first = new Date(viewYear, viewMonth, 1)
@@ -1442,6 +1508,24 @@ export default function App() {
               <p className="mt-2 text-xs text-stone-400">
                 Status: {selectedDone ? 'Completed' : 'Not completed'}
               </p>
+              {selectedDateKey < todayKey && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    selectedDone
+                      ? unmarkDateComplete(selectedDateKey)
+                      : markDateComplete(selectedDateKey, Date.now(), { celebrate: false })
+                  }
+                  className={[
+                    'mt-2 w-full rounded-lg px-3 py-2 text-xs font-semibold transition',
+                    selectedDone
+                      ? 'border border-stone-600 text-stone-300 hover:bg-stone-800'
+                      : 'bg-emerald-500/90 text-stone-950 hover:bg-emerald-400',
+                  ].join(' ')}
+                >
+                  {selectedDone ? '이 날 완료 표시 해제' : '이 날 연습 완료로 표시'}
+                </button>
+              )}
 
               {selectedLog ? (
                 <div className="mt-3 space-y-2 text-xs text-stone-300">
