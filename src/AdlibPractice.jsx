@@ -20,7 +20,15 @@ import {
   summarizeAdlib,
 } from './adlibStore.js'
 
-const SPEEDS = [0.8, 0.9, 1]
+const SPEED_MIN = 0.5
+const SPEED_MAX = 1.5
+const SPEED_STEP = 0.05
+
+/** 0.05 단위로 반올림해 범위 안에 맞춤 */
+function clampSpeed(value) {
+  const n = Math.round(Number(value) / SPEED_STEP) * SPEED_STEP
+  return Math.min(SPEED_MAX, Math.max(SPEED_MIN, Number(n.toFixed(2))))
+}
 const GENRE_ORDER = ['팝 록', '팝 발라드', '어쿠스틱 팝']
 
 function genreRank(genre) {
@@ -652,21 +660,50 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                     <Repeat size={14} />
                     반복
                   </button>
-                  {SPEEDS.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => update({ speed: s })}
-                      className={[
-                        'h-9 rounded-lg border px-2.5 text-xs font-bold tabular-nums',
-                        state.speed === s
-                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                          : 'border-stone-700 text-stone-400',
-                      ].join(' ')}
-                    >
-                      {s === 1 ? '1.0x' : `${s}x`}
-                    </button>
-                  ))}
+                </div>
+
+                {/* 재생 속도 슬라이더 (음높이 유지) */}
+                <div className="mt-3 flex items-center gap-2">
+                  <span className="shrink-0 text-[11px] text-stone-500">속도</span>
+                  <button
+                    type="button"
+                    onClick={() => update({ speed: clampSpeed(state.speed - SPEED_STEP) })}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-stone-700 text-stone-300 hover:bg-stone-800"
+                    aria-label="느리게"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min={SPEED_MIN}
+                    max={SPEED_MAX}
+                    step={SPEED_STEP}
+                    value={state.speed}
+                    onChange={(e) => update({ speed: clampSpeed(Number(e.target.value)) })}
+                    className="min-w-0 flex-1 accent-amber-500"
+                    aria-label="재생 속도"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => update({ speed: clampSpeed(state.speed + SPEED_STEP) })}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-stone-700 text-stone-300 hover:bg-stone-800"
+                    aria-label="빠르게"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update({ speed: 1 })}
+                    className={[
+                      'h-8 w-14 shrink-0 rounded-lg border text-xs font-bold tabular-nums',
+                      state.speed === 1
+                        ? 'border-stone-700 text-stone-300'
+                        : 'border-amber-500/60 bg-amber-500/15 text-amber-300',
+                    ].join(' ')}
+                    title="1.00x로 되돌리기"
+                  >
+                    {state.speed.toFixed(2)}x
+                  </button>
                 </div>
               </>
             )}
