@@ -138,6 +138,40 @@ function openBookWindow(existingWindow, pdfUrl, chapter, printedPage) {
   return popup
 }
 
+/** 속도 직접 입력 (Enter 또는 칸을 벗어나면 적용) */
+function SpeedInput({ value, onChange }) {
+  const [text, setText] = useState(value.toFixed(2))
+  const [editing, setEditing] = useState(false)
+  const shown = editing ? text : value.toFixed(2)
+  const commit = () => {
+    setEditing(false)
+    const n = Number(text)
+    if (Number.isFinite(n) && text.trim() !== '') onChange(clampSpeed(n))
+  }
+  return (
+    <label className="flex h-8 items-center rounded-lg border border-amber-500/60 bg-amber-500/10 px-1.5">
+      <input
+        type="text"
+        inputMode="decimal"
+        value={shown}
+        onFocus={(e) => {
+          setText(value.toFixed(2))
+          setEditing(true)
+          e.target.select()
+        }}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
+        className="w-10 bg-transparent text-center text-sm font-bold tabular-nums text-amber-300 outline-none"
+        aria-label="재생 속도 (0.50~1.00)"
+      />
+      <span className="text-xs font-bold text-amber-300/80">x</span>
+    </label>
+  )
+}
+
 function formatClock(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00'
   const s = Math.floor(sec)
@@ -646,7 +680,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   </button>
                 </div>
 
-                <div className="mt-3 flex items-center gap-2">
+                <div className="mt-3 flex items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => update({ loop: !state.loop })}
@@ -660,7 +694,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                     <Repeat size={14} />
                     반복
                   </button>
-                  {/* 재생 속도 슬라이더 (음높이 유지) */}
+                  {/* 재생 속도: −/+ 버튼과 직접 입력 (음높이 유지) */}
                   <span className="ml-1 shrink-0 text-[11px] text-stone-500">속도</span>
                   <button
                     type="button"
@@ -670,16 +704,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   >
                     −
                   </button>
-                  <input
-                    type="range"
-                    min={SPEED_MIN}
-                    max={SPEED_MAX}
-                    step={SPEED_STEP}
-                    value={state.speed}
-                    onChange={(e) => update({ speed: clampSpeed(Number(e.target.value)) })}
-                    className="min-w-0 flex-1 accent-amber-500"
-                    aria-label="재생 속도"
-                  />
+                  <SpeedInput value={state.speed} onChange={(v) => update({ speed: v })} />
                   <button
                     type="button"
                     onClick={() => update({ speed: clampSpeed(state.speed + SPEED_STEP) })}
@@ -687,19 +712,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                     aria-label="빠르게"
                   >
                     +
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => update({ speed: 1 })}
-                    className={[
-                      'h-8 w-14 shrink-0 rounded-lg border text-xs font-bold tabular-nums',
-                      state.speed === 1
-                        ? 'border-stone-700 text-stone-300'
-                        : 'border-amber-500/60 bg-amber-500/15 text-amber-300',
-                    ].join(' ')}
-                    title="1.00x로 되돌리기"
-                  >
-                    {state.speed.toFixed(2)}x
                   </button>
                 </div>
               </>
