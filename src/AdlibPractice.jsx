@@ -601,7 +601,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               ref={fileRef}
               type="file"
               multiple
-              accept=".mp3,.zip,.m4a,.wav,.pdf,audio/*,application/zip,application/pdf"
+              accept=".mp3,.zip,.pdf,audio/mpeg,application/zip,application/pdf"
               className="hidden"
               onChange={handlePickFiles}
             />

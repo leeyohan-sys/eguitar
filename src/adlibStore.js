@@ -48,7 +48,8 @@ export const PROGRESSIONS = {
   BT03: { C: 'C–Dm–Am–C', D: 'D–Em–Bm–D', E: 'E–F#m–C#m–E', G: 'G–Am–Em–G', A: 'A–Bm–F#m–A' },
 }
 
-const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|flac)$/i
+/** MP3만 사용 (WAV는 너무 커서 쓰지 않음) */
+const AUDIO_EXT = /\.mp3$/i
 
 /** 파일 경로 → { group, key, genre } */
 export function classifyTrack(path) {
@@ -306,8 +307,8 @@ async function indexFiles(items) {
   const zips = items.filter((it) => /\.zip$/i.test(it.path))
   if (zips.length === 0) return []
   // MP3 zip이 있으면 그것만 사용 (WAV zip은 너무 큼)
-  const preferred = zips.filter((z) => /mp3/i.test(z.path))
-  const chosen = preferred.length > 0 ? preferred : zips
+  // WAV zip(약 5GB)은 쓰지 않는다
+  const chosen = zips.filter((z) => !/wav/i.test(z.path))
   const all = []
   for (const z of chosen) {
     const file = await z.getFile()
