@@ -53,8 +53,8 @@ export function classifyTrack(path) {
   const file = norm.split('/').pop() || norm
   const byFile = classifyName(file)
   if (byFile.group !== 'other') return byFile
-  // 파일명만으로 모르면 폴더 이름까지 포함해 다시 시도 (예: BT01-C/팝록.mp3)
-  const byPath = classifyName(norm.split('/').reverse().join(' '))
+  // 파일명만으로 모르면 폴더 이름까지 이어 붙여 다시 시도 (예: BT01/C/1. C F G C 팝락.mp3, BT02/C키/...)
+  const byPath = classifyName(norm.split('/').join(' '))
   return byPath.group !== 'other' ? byPath : byFile
 }
 
@@ -85,7 +85,7 @@ function classifyName(base) {
 
 function detectGenre(name) {
   const n = name.toLowerCase()
-  if (/팝\s*록|pop\s*rock/.test(n)) return '팝 록'
+  if (/팝\s*[록락]|pop\s*rock/.test(n)) return '팝 록'
   if (/발라드|ballad/.test(n)) return '팝 발라드'
   if (/어쿠스틱|acoustic/.test(n)) return '어쿠스틱 팝'
   return ''
