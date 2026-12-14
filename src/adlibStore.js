@@ -7,20 +7,23 @@ const STATE_KEY = 'eguitar-adlib-state'
 
 export const KEYS = ['C', 'D', 'E', 'G', 'A']
 
-/** 교재 챕터 → 추천 트랙 그룹 */
+/** PDF 쪽 번호 = 책에 인쇄된 쪽수 + 1 (표지가 1쪽) */
+export const PDF_PAGE_OFFSET = 1
+
+/** 교재 챕터 → 추천 트랙 그룹 (page/lickPage는 인쇄된 쪽수) */
 export const CHAPTERS = [
   { id: 'ch1', no: '01', title: '기타 지판 암기', sub: '지판 위 루트 위치 익히기', page: 14, groups: ['BT01'] },
   { id: 'ch2', no: '02', title: '애드립 공식 #1', sub: '루트 + 9', page: 20, groups: ['BT01'] },
-  { id: 'ch3', no: '03', title: '애드립 공식 #2', sub: '루트 + 9 + 5 · 릭 10', page: 34, groups: ['BT01', 'C1'] },
-  { id: 'ch4', no: '04', title: '애드립 공식 #3', sub: '루트 + 9 + 5 + 6 · 릭 10', page: 40, groups: ['BT01', 'C1'] },
+  { id: 'ch3', no: '03', title: '애드립 공식 #2', sub: '루트 + 9 + 5 · 릭 10', page: 34, lickPage: 36, groups: ['BT01', 'C1'] },
+  { id: 'ch4', no: '04', title: '애드립 공식 #3', sub: '루트 + 9 + 5 + 6 · 릭 10', page: 40, lickPage: 42, groups: ['BT01', 'C1'] },
   { id: 'ch5', no: '05', title: '기본 애드립 총정리', sub: '애드립 종합연습곡 1·2', page: 46, groups: ['BT04-1', 'BT04-2', 'BT01'] },
-  { id: 'ch6', no: '06', title: '코드와 애드립의 연결 #1', sub: '1번 줄 루트 트라이어드 (1·2·3번 줄)', page: 50, groups: ['BT02', 'C1'] },
-  { id: 'ch7', no: '07', title: '코드와 애드립의 연결 #2', sub: '2번 줄 루트 트라이어드 (1·2·3번 줄)', page: 59, groups: ['BT02', 'C1'] },
-  { id: 'ch8', no: '08', title: '코드와 애드립의 연결 #3', sub: '3번 줄 루트 트라이어드 (1·2·3번 줄)', page: 65, groups: ['BT02', 'C1'] },
-  { id: 'ch9', no: '09', title: '코드와 애드립의 연결 #4', sub: '1·4번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 71, groups: ['BT02', 'C1'] },
-  { id: 'ch10', no: '10', title: '코드와 애드립의 연결 #5', sub: '2번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 78, groups: ['BT02', 'C1'] },
-  { id: 'ch11', no: '11', title: '코드와 애드립의 연결 #6', sub: '3번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 84, groups: ['BT02', 'C1'] },
-  { id: 'minor', no: 'm', title: '마이너 트라이어드', sub: '마이너 트라이어드 + 9 · 릭 9', page: 90, groups: ['Cm1', 'BT03'] },
+  { id: 'ch6', no: '06', title: '코드와 애드립의 연결 #1', sub: '1번 줄 루트 트라이어드 (1·2·3번 줄)', page: 50, lickPage: 56, groups: ['BT02', 'C1'] },
+  { id: 'ch7', no: '07', title: '코드와 애드립의 연결 #2', sub: '2번 줄 루트 트라이어드 (1·2·3번 줄)', page: 59, lickPage: 62, groups: ['BT02', 'C1'] },
+  { id: 'ch8', no: '08', title: '코드와 애드립의 연결 #3', sub: '3번 줄 루트 트라이어드 (1·2·3번 줄)', page: 65, lickPage: 68, groups: ['BT02', 'C1'] },
+  { id: 'ch9', no: '09', title: '코드와 애드립의 연결 #4', sub: '1·4번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 71, lickPage: 75, groups: ['BT02', 'C1'] },
+  { id: 'ch10', no: '10', title: '코드와 애드립의 연결 #5', sub: '2번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 78, lickPage: 81, groups: ['BT02', 'C1'] },
+  { id: 'ch11', no: '11', title: '코드와 애드립의 연결 #6', sub: '3번 줄 루트 트라이어드 (1·2·3·4번 줄)', page: 84, lickPage: 87, groups: ['BT02', 'C1'] },
+  { id: 'minor', no: 'm', title: '마이너 트라이어드', sub: '마이너 트라이어드 + 9 · 릭 9', page: 90, lickPage: 94, groups: ['Cm1', 'BT03'] },
   { id: 'ch12', no: '12', title: '애드립 총정리', sub: '종합연습곡 3·4', page: 97, groups: ['BT04-3', 'BT04-4'] },
 ]
 
@@ -316,7 +319,7 @@ async function walkDir(dir, prefix = '', depth = 0, out = []) {
   for await (const [name, handle] of dir.entries()) {
     const path = prefix ? `${prefix}/${name}` : name
     if (handle.kind === 'file') {
-      if (AUDIO_EXT.test(name) || /\.zip$/i.test(name)) {
+      if (AUDIO_EXT.test(name) || /\.(zip|pdf)$/i.test(name)) {
         out.push({ path, getFile: () => handle.getFile() })
       }
     } else if (depth < 3) {
@@ -328,7 +331,16 @@ async function walkDir(dir, prefix = '', depth = 0, out = []) {
 
 /** 폴더에서 트랙 목록 읽기 */
 export async function indexDir(handle) {
-  return indexFiles(await walkDir(handle))
+  const items = await walkDir(handle)
+  return { tracks: await indexFiles(items), pdf: await findPdf(items) }
+}
+
+/** 교재 PDF 찾기 (이름에 '애드립'이 들어간 것 우선) */
+async function findPdf(items) {
+  const pdfs = items.filter((it) => /\.pdf$/i.test(it.path))
+  if (pdfs.length === 0) return null
+  const best = pdfs.find((it) => it.path.normalize('NFC').includes('애드립')) || pdfs[0]
+  return best.getFile()
 }
 
 /** 직접 고른 파일(폴더 기억이 안 되는 브라우저용, 이번 접속 동안만) */
@@ -337,7 +349,7 @@ export function indexPickedFiles(fileList) {
     path: f.webkitRelativePath || f.name,
     getFile: async () => f,
   }))
-  return indexFiles(items)
+  return Promise.all([indexFiles(items), findPdf(items)]).then(([tracks, pdf]) => ({ tracks, pdf }))
 }
 
 /** 진행 상태 (챕터·키·완료 목록) */

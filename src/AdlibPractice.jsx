@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, FolderOpen, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
+import { BookOpen, Check, FolderOpen, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
 import {
   CHAPTERS,
   GROUPS,
   KEYS,
+  PDF_PAGE_OFFSET,
   PROGRESSIONS,
   canPickFolder,
   classifyTrack,
@@ -50,6 +51,8 @@ function formatClock(sec) {
 export default function AdlibPractice({ open, onClose, onSummaryChange, timerText, timerRunning }) {
   const [state, setState] = useState(loadAdlibState)
   const [rawTracks, setRawTracks] = useState([])
+  const [pdfUrl, setPdfUrl] = useState('')
+  const pdfUrlRef = useRef('')
   // none: 아직 위치 없음 / loading / reconnect: 권한 다시 필요 / ready / error
   const [source, setSource] = useState({ status: 'loading', name: '', handle: null, error: '' })
   const [playing, setPlaying] = useState(false)
@@ -73,18 +76,33 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
   const startedRef = useRef(false)
 
+  // 교재 PDF는 파일을 복사하지 않고 그 자리의 파일을 가리키는 주소만 만든다
+  const setPdf = useCallback((file) => {
+    if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current)
+    pdfUrlRef.current = file ? URL.createObjectURL(new Blob([file], { type: 'application/pdf' })) : ''
+    setPdfUrl(pdfUrlRef.current)
+  }, [])
+
+  const openBookPage = (printedPage) => {
+    if (!pdfUrl) return
+    const win = window.open(`${pdfUrl}#page=${printedPage + PDF_PAGE_OFFSET}`, 'eguitar-adlib-book')
+    if (!win) window.alert('팝업이 차단되었습니다. 주소창 오른쪽에서 이 사이트의 팝업을 허용해 주세요.')
+    else win.focus()
+  }
+
   const loadFromDir = useCallback(async (handle) => {
     setSource({ status: 'loading', name: handle.name, handle, error: '' })
     try {
-      const list = await indexDir(handle)
+      const { tracks: list, pdf } = await indexDir(handle)
       list.sort((a, b) => a.path.localeCompare(b.path, 'ko'))
       setRawTracks(list)
+      setPdf(pdf)
       setSource({ status: 'ready', name: handle.name, handle, error: '' })
     } catch (err) {
       setRawTracks([])
       setSource({ status: 'error', name: handle.name, handle, error: err?.message || String(err) })
     }
-  }, [])
+  }, [setPdf])
 
   // 처음 열 때: 기억해 둔 폴더가 있으면 바로 읽기
   useEffect(() => {
@@ -122,9 +140,10 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     if (!files || files.length === 0) return
     setSource({ status: 'loading', name: '', handle: null, error: '' })
     try {
-      const list = await indexPickedFiles(files)
+      const { tracks: list, pdf } = await indexPickedFiles(files)
       list.sort((a, b) => a.path.localeCompare(b.path, 'ko'))
       setRawTracks(list)
+      setPdf(pdf)
       setSource({ status: 'ready', name: files[0].name, handle: null, error: '' })
     } catch (err) {
       setSource({ status: 'error', name: '', handle: null, error: err?.message || String(err) })
@@ -350,6 +369,28 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                 </p>
                 <p className="mt-0.5 text-base font-bold text-stone-100">{chapter.title}</p>
                 <p className="mt-0.5 text-xs text-stone-400">{chapter.sub}</p>
+                {pdfUrl && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openBookPage(chapter.page)}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
+                    >
+                      <BookOpen size={14} />
+                      책 펼치기 p.{chapter.page}
+                    </button>
+                    {chapter.lickPage && (
+                      <button
+                        type="button"
+                        onClick={() => openBookPage(chapter.lickPage)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
+                      >
+                        <BookOpen size={14} />
+                        릭 p.{chapter.lickPage}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -557,14 +598,14 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               ref={fileRef}
               type="file"
               multiple
-              accept=".mp3,.zip,.m4a,.wav,audio/*,application/zip"
+              accept=".mp3,.zip,.m4a,.wav,.pdf,audio/*,application/zip,application/pdf"
               className="hidden"
               onChange={handlePickFiles}
             />
           </div>
           <p className="-mt-2 text-[10px] leading-relaxed text-stone-500">
             {canPickFolder
-              ? '음원은 복사하지 않고 고른 폴더에서 바로 읽습니다. zip도 압축을 풀 필요 없습니다. 폴더 위치는 이 PC 브라우저가 기억합니다.'
+              ? '음원과 교재 PDF는 복사하지 않고 고른 폴더에서 바로 읽습니다. zip도 압축을 풀 필요 없습니다. 폴더 위치는 이 PC 브라우저가 기억합니다.'
               : '이 브라우저는 폴더 기억을 지원하지 않아 접속할 때마다 파일을 골라야 합니다. PC 크롬이나 엣지를 쓰면 한 번만 고르면 됩니다.'}
           </p>
         </div>
