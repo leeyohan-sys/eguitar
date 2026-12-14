@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, FolderOpen, Pause, Play, Repeat, SkipBack, SkipForward, Trash2, X } from 'lucide-react'
+import { Check, FolderOpen, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
 import {
   CHAPTERS,
   GROUPS,
   KEYS,
   PROGRESSIONS,
+  canPickFolder,
   classifyTrack,
-  clearTracks,
+  dirPermission,
   displayName,
   getChapter,
-  getTrackBlob,
-  importFiles,
-  listTrackPaths,
+  indexDir,
+  indexPickedFiles,
   loadAdlibState,
+  loadSavedDir,
+  pickDir,
   saveAdlibState,
   summarizeAdlib,
 } from './adlibStore.js'
@@ -47,9 +49,9 @@ function formatClock(sec) {
  */
 export default function AdlibPractice({ open, onClose, onSummaryChange, timerText, timerRunning }) {
   const [state, setState] = useState(loadAdlibState)
-  const [paths, setPaths] = useState([])
-  const [loaded, setLoaded] = useState(false)
-  const [importing, setImporting] = useState(null)
+  const [rawTracks, setRawTracks] = useState([])
+  // none: 아직 위치 없음 / loading / reconnect: 권한 다시 필요 / ready / error
+  const [source, setSource] = useState({ status: 'loading', name: '', handle: null, error: '' })
   const [playing, setPlaying] = useState(false)
   const [currentPath, setCurrentPath] = useState('')
   const [time, setTime] = useState({ cur: 0, dur: 0 })
@@ -69,16 +71,67 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     onSummaryChange?.(summarizeAdlib(state))
   }, [state, onSummaryChange])
 
-  const refreshPaths = useCallback(async () => {
-    const list = await listTrackPaths()
-    list.sort((a, b) => a.localeCompare(b, 'ko'))
-    setPaths(list)
-    setLoaded(true)
+  const startedRef = useRef(false)
+
+  const loadFromDir = useCallback(async (handle) => {
+    setSource({ status: 'loading', name: handle.name, handle, error: '' })
+    try {
+      const list = await indexDir(handle)
+      list.sort((a, b) => a.path.localeCompare(b.path, 'ko'))
+      setRawTracks(list)
+      setSource({ status: 'ready', name: handle.name, handle, error: '' })
+    } catch (err) {
+      setRawTracks([])
+      setSource({ status: 'error', name: handle.name, handle, error: err?.message || String(err) })
+    }
   }, [])
 
+  // 처음 열 때: 기억해 둔 폴더가 있으면 바로 읽기
   useEffect(() => {
-    if (open && !loaded) void refreshPaths()
-  }, [open, loaded, refreshPaths])
+    if (!open || startedRef.current) return
+    startedRef.current = true
+    void (async () => {
+      const handle = canPickFolder ? await loadSavedDir() : null
+      if (!handle) {
+        setSource({ status: 'none', name: '', handle: null, error: '' })
+        return
+      }
+      const perm = await dirPermission(handle)
+      if (perm === 'granted') await loadFromDir(handle)
+      else setSource({ status: 'reconnect', name: handle.name, handle, error: '' })
+    })()
+  }, [open, loadFromDir])
+
+  const choosePlace = async () => {
+    try {
+      const handle = await pickDir()
+      await loadFromDir(handle)
+    } catch (err) {
+      if (err?.name !== 'AbortError') window.alert(`폴더를 열 수 없습니다: ${err?.message || err}`)
+    }
+  }
+
+  const reconnect = async () => {
+    if (!source.handle) return
+    const perm = await dirPermission(source.handle, true)
+    if (perm === 'granted') await loadFromDir(source.handle)
+  }
+
+  const handlePickFiles = async (event) => {
+    const files = event.target.files
+    if (!files || files.length === 0) return
+    setSource({ status: 'loading', name: '', handle: null, error: '' })
+    try {
+      const list = await indexPickedFiles(files)
+      list.sort((a, b) => a.path.localeCompare(b.path, 'ko'))
+      setRawTracks(list)
+      setSource({ status: 'ready', name: files[0].name, handle: null, error: '' })
+    } catch (err) {
+      setSource({ status: 'error', name: '', handle: null, error: err?.message || String(err) })
+    } finally {
+      event.target.value = ''
+    }
+  }
 
   // 오디오 엘리먼트 1개를 계속 사용
   useEffect(() => {
@@ -123,8 +176,8 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   }, [state.loop, state.speed, currentPath])
 
   const tracks = useMemo(
-    () => paths.map((path) => ({ path, ...classifyTrack(path) })),
-    [paths],
+    () => rawTracks.map((t) => ({ ...t, ...classifyTrack(t.path) })),
+    [rawTracks],
   )
 
   const chapter = getChapter(state.chapterId)
@@ -143,10 +196,17 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   const trackIdx = Math.min(state.genreIdx, Math.max(0, groupTracks.length - 1))
   const selected = groupTracks[trackIdx]
 
-  const loadTrack = useCallback(async (path, autoplay) => {
+  const loadTrack = useCallback(async (track, autoplay) => {
     const audio = audioRef.current
-    if (!audio || !path) return
-    const blob = await getTrackBlob(path)
+    if (!audio || !track) return
+    const path = track.path
+    let blob
+    try {
+      blob = await track.getBlob()
+    } catch (err) {
+      window.alert(`음원을 읽지 못했습니다. 폴더 위치가 바뀌었으면 다시 선택해 주세요.\n${err?.message || err}`)
+      return
+    }
     if (!blob) return
     if (urlRef.current) URL.revokeObjectURL(urlRef.current)
     urlRef.current = URL.createObjectURL(blob)
@@ -169,14 +229,14 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     if (!selected) return
     if (selected.path === currentPath) return
     const wasPlaying = audioRef.current && !audioRef.current.paused
-    void loadTrack(selected.path, wasPlaying)
+    void loadTrack(selected, wasPlaying)
   }, [selected, currentPath, loadTrack])
 
   const togglePlay = async () => {
     const audio = audioRef.current
     if (!audio || !selected) return
     if (selected.path !== currentPath) {
-      await loadTrack(selected.path, true)
+      await loadTrack(selected, true)
       return
     }
     if (audio.paused) {
@@ -196,32 +256,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     update({ genreIdx: next })
   }
 
-  const handleImport = async (event) => {
-    const files = event.target.files
-    if (!files || files.length === 0) return
-    setImporting({ read: 0, total: 0, saved: 0 })
-    try {
-      const saved = await importFiles(files, setImporting)
-      await refreshPaths()
-      setImporting(null)
-      window.alert(saved > 0 ? `음원 ${saved}개를 이 기기에 저장했습니다.` : '음원 파일을 찾지 못했습니다. mp3 또는 zip 파일을 선택해 주세요.')
-    } catch (err) {
-      setImporting(null)
-      await refreshPaths()
-      window.alert(`불러오기 실패: ${err?.message || err}\n저장 공간이 부족하면 MP3 zip(약 700MB)을 사용하세요.`)
-    } finally {
-      event.target.value = ''
-    }
-  }
-
-  const handleClear = async () => {
-    if (!window.confirm('이 기기에 저장된 백킹트랙을 모두 지울까요?')) return
-    audioRef.current?.pause()
-    await clearTracks()
-    setCurrentPath('')
-    await refreshPaths()
-  }
-
   const chooseChapter = (id) => {
     const ch = getChapter(id)
     update({ chapterId: id, group: ch.groups[0], genreIdx: 0 })
@@ -236,7 +270,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
   if (!open) return null
 
-  const importPct = importing && importing.total > 0 ? Math.round((importing.read / importing.total) * 100) : null
 
   return (
     <div
@@ -383,12 +416,32 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
           {/* 플레이어 */}
           <div className="rounded-2xl border border-stone-700/70 bg-stone-900/60 px-4 py-4">
-            {paths.length === 0 ? (
+            {source.status === 'loading' ? (
+              <p className="text-center text-sm text-stone-400">음원 목록 읽는 중…</p>
+            ) : source.status === 'reconnect' ? (
+              <div className="text-center">
+                <p className="text-sm text-stone-300">
+                  &lsquo;{source.name}&rsquo; 폴더를 다시 열려면 허락이 필요합니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={reconnect}
+                  className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-4 text-sm font-bold text-stone-950 hover:brightness-110"
+                >
+                  <FolderOpen size={16} />
+                  음원 폴더 다시 연결
+                </button>
+              </div>
+            ) : rawTracks.length === 0 ? (
               <p className="text-center text-sm leading-relaxed text-stone-400">
-                {loaded ? '아직 이 기기에 저장된 백킹트랙이 없습니다.' : '불러오는 중…'}
+                {source.status === 'error'
+                  ? `읽기 실패: ${source.error}`
+                  : source.status === 'ready'
+                    ? '이 폴더에서 음원(mp3 또는 zip)을 찾지 못했습니다.'
+                    : '아직 음원 위치를 정하지 않았습니다.'}
                 <br />
                 <span className="text-xs text-stone-500">
-                  아래 &lsquo;음원 불러오기&rsquo;에서 백킹트랙 MP3 zip 또는 mp3 파일들을 선택하세요.
+                  아래 버튼으로 백킹트랙 zip이 있는 폴더(예: E:\ai_project\eguitar\book)를 한 번 선택하세요.
                 </span>
               </p>
             ) : groupTracks.length === 0 ? (
@@ -485,40 +538,34 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
             )}
           </div>
 
-          {/* 음원 관리 */}
+          {/* 음원 위치 */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={Boolean(importing)}
-              onClick={() => fileRef.current?.click()}
+              disabled={source.status === 'loading'}
+              onClick={() => (canPickFolder ? choosePlace() : fileRef.current?.click())}
               className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700 disabled:opacity-60"
             >
               <FolderOpen size={15} />
-              {importing
-                ? `저장 중… ${importing.saved}개${importPct != null ? ` (${importPct}%)` : ''}`
-                : `음원 불러오기 · ${paths.length}개 저장됨`}
+              {source.status === 'ready' && source.name
+                ? `${source.name} · ${rawTracks.length}곡 · 바꾸기`
+                : canPickFolder
+                  ? '음원 폴더 선택'
+                  : '음원 파일 선택'}
             </button>
-            {paths.length > 0 && !importing && (
-              <button
-                type="button"
-                onClick={handleClear}
-                className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-stone-700 px-3 py-2 text-xs text-stone-400 hover:bg-stone-800 hover:text-red-300"
-              >
-                <Trash2 size={14} />
-                지우기
-              </button>
-            )}
             <input
               ref={fileRef}
               type="file"
               multiple
               accept=".mp3,.zip,.m4a,.wav,audio/*,application/zip"
               className="hidden"
-              onChange={handleImport}
+              onChange={handlePickFiles}
             />
           </div>
           <p className="-mt-2 text-[10px] leading-relaxed text-stone-500">
-            음원은 이 기기의 브라우저에만 저장되고 인터넷에 올라가지 않습니다. 폰과 PC는 각각 한 번씩 불러와야 합니다.
+            {canPickFolder
+              ? '음원은 복사하지 않고 고른 폴더에서 바로 읽습니다. zip도 압축을 풀 필요 없습니다. 폴더 위치는 이 PC 브라우저가 기억합니다.'
+              : '이 브라우저는 폴더 기억을 지원하지 않아 접속할 때마다 파일을 골라야 합니다. PC 크롬이나 엣지를 쓰면 한 번만 고르면 됩니다.'}
           </p>
         </div>
       </div>

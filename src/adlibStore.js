@@ -1,13 +1,8 @@
 /**
  * 《기타 애드립의 공식》 백킹트랙 저장소
  * - 음원은 유료 교재 자료라 저장소(GitHub)에 올리지 않고,
- *   사용자가 고른 파일을 이 기기 브라우저(IndexedDB)에만 저장한다.
+ *   PC의 음원 폴더 위치만 기억해 두었다가 그 자리에서 바로 읽는다.
  */
-import { Unzip, UnzipInflate } from 'fflate'
-
-const DB_NAME = 'eguitar-adlib'
-const DB_VERSION = 1
-const STORE_TRACKS = 'tracks'
 const STATE_KEY = 'eguitar-adlib-state'
 
 export const KEYS = ['C', 'D', 'E', 'G', 'A']
@@ -102,6 +97,18 @@ export function displayName(path) {
   return file.replace(AUDIO_EXT, '')
 }
 
+// ───────────────────────── 음원 위치 (폴더 기억) ─────────────────────────
+// 음원은 브라우저에 복사하지 않는다. PC 크롬/엣지에서 폴더를 한 번 고르면
+// 그 폴더 "위치(핸들)"만 기억하고, 재생할 때마다 거기서 바로 읽는다.
+// zip은 압축을 풀지 않고, 필요한 곡 하나만 zip 안에서 꺼내 재생한다.
+
+const DB_NAME = 'eguitar-adlib'
+const DB_VERSION = 2
+const STORE_HANDLES = 'handles'
+const DIR_KEY = 'book-dir'
+
+export const canPickFolder = typeof window !== 'undefined' && 'showDirectoryPicker' in window
+
 function openDb() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION)
@@ -109,9 +116,9 @@ function openDb() {
     request.onsuccess = () => resolve(request.result)
     request.onupgradeneeded = () => {
       const db = request.result
-      if (!db.objectStoreNames.contains(STORE_TRACKS)) {
-        db.createObjectStore(STORE_TRACKS)
-      }
+      // 예전 버전에서 브라우저에 복사해 둔 음원은 지운다
+      if (db.objectStoreNames.contains('tracks')) db.deleteObjectStore('tracks')
+      if (!db.objectStoreNames.contains(STORE_HANDLES)) db.createObjectStore(STORE_HANDLES)
     }
   })
 }
@@ -120,10 +127,9 @@ function tx(mode, fn) {
   return openDb().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const t = db.transaction(STORE_TRACKS, mode)
-        const store = t.objectStore(STORE_TRACKS)
+        const t = db.transaction(STORE_HANDLES, mode)
         let result
-        const req = fn(store)
+        const req = fn(t.objectStore(STORE_HANDLES))
         if (req) req.onsuccess = () => (result = req.result)
         t.oncomplete = () => resolve(result)
         t.onerror = () => reject(t.error)
@@ -132,26 +138,39 @@ function tx(mode, fn) {
   )
 }
 
-/** 저장된 트랙 경로 목록 */
-export async function listTrackPaths() {
+/** 기억해 둔 폴더 핸들 */
+export async function loadSavedDir() {
   try {
-    const keys = await tx('readonly', (s) => s.getAllKeys())
-    return (keys || []).map(String)
+    return (await tx('readonly', (s) => s.get(DIR_KEY))) || null
   } catch {
-    return []
+    return null
   }
 }
 
-export function getTrackBlob(path) {
-  return tx('readonly', (s) => s.get(path))
+export function saveDir(handle) {
+  return tx('readwrite', (s) => s.put(handle, DIR_KEY))
 }
 
-function putTrack(path, blob) {
-  return tx('readwrite', (s) => s.put(blob, path))
+export function forgetDir() {
+  return tx('readwrite', (s) => s.delete(DIR_KEY))
 }
 
-export function clearTracks() {
-  return tx('readwrite', (s) => s.clear())
+/** 폴더 읽기 권한: 'granted' | 'prompt' | 'denied' */
+export async function dirPermission(handle, request = false) {
+  const opts = { mode: 'read' }
+  try {
+    let state = await handle.queryPermission(opts)
+    if (state !== 'granted' && request) state = await handle.requestPermission(opts)
+    return state
+  } catch {
+    return 'denied'
+  }
+}
+
+export async function pickDir() {
+  const handle = await window.showDirectoryPicker({ id: 'eguitar-adlib-book', mode: 'read' })
+  await saveDir(handle)
+  return handle
 }
 
 function mimeFor(path) {
@@ -163,89 +182,162 @@ function mimeFor(path) {
   return 'application/octet-stream'
 }
 
-/** zip 안의 파일명: UTF-8이 아니면 윈도우 한글(EUC-KR)로 해석 */
-function decodeZipName(bytes) {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
+/** zip 안의 파일명: UTF-8 플래그가 없으면 윈도우 한글(EUC-KR)로 해석 */
+function decodeZipName(bytes, utf8) {
+  if (!utf8) {
     try {
-      return new TextDecoder('euc-kr').decode(bytes)
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     } catch {
-      return new TextDecoder('latin1').decode(bytes)
-    }
-  }
-}
-
-/** zip 파일을 스트리밍으로 풀어 음원만 저장 (큰 zip도 메모리에 다 올리지 않음) */
-async function importZip(file, onProgress) {
-  let saved = 0
-  let pending = Promise.resolve()
-  let failed = null
-  const unzip = new Unzip((entry) => {
-    if (!AUDIO_EXT.test(entry.name) || /(^|\/)__MACOSX\//.test(entry.name)) {
-      // 음원이 아닌 파일은 버린다 (시작하지 않으면 내부 버퍼에 쌓임)
-      entry.ondata = () => {}
-      entry.start()
-      return
-    }
-    const chunks = []
-    entry.ondata = (err, data, final) => {
-      if (err) {
-        failed = err
-        return
-      }
-      if (data && data.length) chunks.push(data)
-      if (final) {
-        const blob = new Blob(chunks, { type: mimeFor(entry.name) })
-        chunks.length = 0
-        pending = pending.then(() => putTrack(entry.name, blob)).then(() => {
-          saved += 1
-        })
+      try {
+        return new TextDecoder('euc-kr').decode(bytes)
+      } catch {
+        // 아래로
       }
     }
-    entry.start()
-  })
-  unzip.register(UnzipInflate)
-  unzip.filenameDecoder = decodeZipName
-
-  const reader = file.stream().getReader()
-  let read = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    unzip.push(value, false)
-    read += value.length
-    onProgress?.({ read, total: file.size, saved })
-    // 저장이 밀리지 않게 대기 (메모리 보호)
-    await pending
-    if (failed) throw failed
   }
-  unzip.push(new Uint8Array(0), true)
-  await pending
-  if (failed) throw failed
-  return saved
+  return new TextDecoder('utf-8').decode(bytes)
 }
 
-/** 선택한 파일(mp3 여러 개 또는 zip)을 기기에 저장 */
-export async function importFiles(fileList, onProgress) {
-  const files = Array.from(fileList || [])
-  let saved = 0
-  for (const file of files) {
-    if (/\.zip$/i.test(file.name)) {
-      saved += await importZip(file, (p) => onProgress?.({ ...p, saved: saved + p.saved, name: file.name }))
-    } else if (AUDIO_EXT.test(file.name) || file.type.startsWith('audio/')) {
-      const path = file.webkitRelativePath || file.name
-      await putTrack(path, file)
-      saved += 1
-      onProgress?.({ read: 0, total: 0, saved, name: file.name })
+async function readBytes(file, start, end) {
+  return new Uint8Array(await file.slice(start, end).arrayBuffer())
+}
+
+function u64(view, off) {
+  return view.getUint32(off, true) + view.getUint32(off + 4, true) * 2 ** 32
+}
+
+/** zip 목차(central directory)만 읽어서 음원 목록 만들기 — 압축 해제 없음 */
+async function indexZip(file, zipLabel) {
+  const tailLen = Math.min(file.size, 65557 + 20)
+  const tailStart = file.size - tailLen
+  const tail = await readBytes(file, tailStart, file.size)
+  const tv = new DataView(tail.buffer)
+  let eocd = -1
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tv.getUint32(i, true) === 0x06054b50) {
+      eocd = i
+      break
     }
   }
-  try {
-    await navigator.storage?.persist?.()
-  } catch {
-    // 무시
+  if (eocd < 0) throw new Error(`${file.name}: zip 형식이 아닙니다`)
+  let count = tv.getUint16(eocd + 10, true)
+  let cdSize = tv.getUint32(eocd + 12, true)
+  let cdOff = tv.getUint32(eocd + 16, true)
+  // ZIP64 (4GB 넘는 zip)
+  if ((cdOff === 0xffffffff || count === 0xffff) && eocd >= 20 && tv.getUint32(eocd - 20, true) === 0x07064b50) {
+    const z64Off = u64(tv, eocd - 20 + 8)
+    const z = await readBytes(file, z64Off, z64Off + 56)
+    const zv = new DataView(z.buffer)
+    if (zv.getUint32(0, true) === 0x06064b50) {
+      count = u64(zv, 32)
+      cdSize = u64(zv, 40)
+      cdOff = u64(zv, 48)
+    }
   }
-  return saved
+  const cd = await readBytes(file, cdOff, cdOff + cdSize)
+  const v = new DataView(cd.buffer)
+  const entries = []
+  let p = 0
+  for (let n = 0; n < count && p + 46 <= cd.length; n++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break
+    const flags = v.getUint16(p + 8, true)
+    const method = v.getUint16(p + 10, true)
+    let compSize = v.getUint32(p + 20, true)
+    let size = v.getUint32(p + 24, true)
+    const nameLen = v.getUint16(p + 28, true)
+    const extraLen = v.getUint16(p + 30, true)
+    const commentLen = v.getUint16(p + 32, true)
+    let lho = v.getUint32(p + 42, true)
+    const name = decodeZipName(cd.subarray(p + 46, p + 46 + nameLen), Boolean(flags & 0x800))
+    // ZIP64 extra field
+    let e = p + 46 + nameLen
+    const eEnd = e + extraLen
+    while (e + 4 <= eEnd) {
+      const id = v.getUint16(e, true)
+      const len = v.getUint16(e + 2, true)
+      if (id === 0x0001) {
+        let q = e + 4
+        if (size === 0xffffffff) {
+          size = u64(v, q)
+          q += 8
+        }
+        if (compSize === 0xffffffff) {
+          compSize = u64(v, q)
+          q += 8
+        }
+        if (lho === 0xffffffff) lho = u64(v, q)
+      }
+      e += 4 + len
+    }
+    p = eEnd + commentLen
+    if (!AUDIO_EXT.test(name) || /(^|\/)__MACOSX\//.test(name)) continue
+    entries.push({
+      path: `${zipLabel}/${name}`,
+      getBlob: () => extractZipEntry(file, { name, method, compSize, lho }),
+    })
+  }
+  return entries
+}
+
+async function extractZipEntry(file, { name, method, compSize, lho }) {
+  const lh = await readBytes(file, lho, lho + 30)
+  const lv = new DataView(lh.buffer)
+  const dataStart = lho + 30 + lv.getUint16(26, true) + lv.getUint16(28, true)
+  const raw = file.slice(dataStart, dataStart + compSize)
+  if (method === 0) return new Blob([raw], { type: mimeFor(name) }) // 무압축: 복사 없이 그대로
+  if (method === 8) {
+    const { inflateSync } = await import('fflate')
+    const out = inflateSync(new Uint8Array(await raw.arrayBuffer()))
+    return new Blob([out], { type: mimeFor(name) })
+  }
+  throw new Error(`지원하지 않는 압축 방식(${method}): ${name}`)
+}
+
+/** File 목록(폴더에서 찾은 것 또는 직접 고른 것) → 재생 가능한 트랙 목록 */
+async function indexFiles(items) {
+  const audio = items.filter((it) => AUDIO_EXT.test(it.path))
+  if (audio.length > 0) {
+    return audio.map((it) => ({ path: it.path, getBlob: () => it.getFile() }))
+  }
+  const zips = items.filter((it) => /\.zip$/i.test(it.path))
+  if (zips.length === 0) return []
+  // MP3 zip이 있으면 그것만 사용 (WAV zip은 너무 큼)
+  const preferred = zips.filter((z) => /mp3/i.test(z.path))
+  const chosen = preferred.length > 0 ? preferred : zips
+  const all = []
+  for (const z of chosen) {
+    const file = await z.getFile()
+    all.push(...(await indexZip(file, z.path.replace(/\.zip$/i, ''))))
+  }
+  return all
+}
+
+async function walkDir(dir, prefix = '', depth = 0, out = []) {
+  for await (const [name, handle] of dir.entries()) {
+    const path = prefix ? `${prefix}/${name}` : name
+    if (handle.kind === 'file') {
+      if (AUDIO_EXT.test(name) || /\.zip$/i.test(name)) {
+        out.push({ path, getFile: () => handle.getFile() })
+      }
+    } else if (depth < 3) {
+      await walkDir(handle, path, depth + 1, out)
+    }
+  }
+  return out
+}
+
+/** 폴더에서 트랙 목록 읽기 */
+export async function indexDir(handle) {
+  return indexFiles(await walkDir(handle))
+}
+
+/** 직접 고른 파일(폴더 기억이 안 되는 브라우저용, 이번 접속 동안만) */
+export function indexPickedFiles(fileList) {
+  const items = Array.from(fileList || []).map((f) => ({
+    path: f.webkitRelativePath || f.name,
+    getFile: async () => f,
+  }))
+  return indexFiles(items)
 }
 
 /** 진행 상태 (챕터·키·완료 목록) */
