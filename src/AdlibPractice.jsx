@@ -21,7 +21,7 @@ import {
 } from './adlibStore.js'
 
 const SPEED_MIN = 0.5
-const SPEED_MAX = 1.5
+const SPEED_MAX = 1
 const SPEED_STEP = 0.05
 
 /** 0.05 단위로 반올림해 범위 안에 맞춤 */

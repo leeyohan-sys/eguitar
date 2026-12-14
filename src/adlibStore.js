@@ -360,7 +360,14 @@ export function loadAdlibState() {
   try {
     const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null')
     if (!raw || typeof raw !== 'object') return fallback
-    return { ...fallback, ...raw, done: Array.isArray(raw.done) ? raw.done : [] }
+    const speed = Number(raw.speed)
+    return {
+      ...fallback,
+      ...raw,
+      done: Array.isArray(raw.done) ? raw.done : [],
+      // 속도는 0.5x~1.0x만 사용
+      speed: Number.isFinite(speed) ? Math.min(1, Math.max(0.5, speed)) : 1,
+    }
   } catch {
     return fallback
   }
