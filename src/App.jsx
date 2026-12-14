@@ -15,6 +15,8 @@ import FretboardQuiz, { FretboardIcon } from './FretboardQuiz.jsx'
 import GuitarTuner, { TunerIcon } from './GuitarTuner.jsx'
 import TabConvert, { TabConvertIcon } from './TabConvert.jsx'
 import PlaylistPdf, { PlaylistPdfIcon } from './PlaylistPdf.jsx'
+import AdlibPractice, { AdlibIcon } from './AdlibPractice.jsx'
+import { loadAdlibState, summarizeAdlib } from './adlibStore.js'
 import {
   loadAllStepImages,
   loadCompletedDates,
@@ -28,7 +30,7 @@ import {
   saveTimerState,
 } from './practiceStore.js'
 
-/** 기본 단계 시간(분): Stroke / Scale / Melody / Free */
+/** 기본 단계 시간(분): Stroke / Scale / Melody / Ad-lib */
 const DEFAULT_STEP_DURATIONS_MIN = [15, 15, 10, 20]
 /** 예전 기본값 → 신규 기본값으로 한 번 교체 */
 const LEGACY_DEFAULT_STEP_DURATIONS_MIN = [10, 10, 10, 30]
@@ -92,7 +94,7 @@ function toDateKey(date) {
 }
 
 /** 달력 상세 보기에 쓰는 연습 기록 객체 생성 */
-const PRACTICE_STEP_TITLES = ['Stroke Practice', 'Scale Practice', 'Melody Line Playing', 'Free Practice']
+const PRACTICE_STEP_TITLES = ['Stroke Practice', 'Scale Practice', 'Melody Line Playing', 'Ad-lib Formula']
 function buildPracticeLog(durationsMin, completedAt = Date.now()) {
   const mins = Array.isArray(durationsMin)
     ? durationsMin.map((v) => Math.round(Number(v)) || 0)
@@ -158,9 +160,6 @@ function getMelodyGuide(dayOfMonth) {
 /** 10·20·30일 스케일 집중 연습 유튜브 */
 const SCALE_FOCUS_YOUTUBE =
   'https://www.youtube.com/watch?v=EFCvyjXUFM0&list=PL-bWLXECK9oQB8l_cwZ6lQMuTHmXMppXP'
-/** 4단계 Free Practice용 유튜브 플레이리스트 홈(검색 결과) */
-const FREE_PRACTICE_YOUTUBE =
-  'https://www.youtube.com/feed/playlists'
 
 /** 코드별 유튜브 연습 링크 */
 const MELODY_YOUTUBE = {
@@ -789,6 +788,8 @@ export default function App() {
   )
 
   const [stepDurationsMin, setStepDurationsMin] = useState(DEFAULT_STEP_DURATIONS_MIN)
+  const [adlibSummary, setAdlibSummary] = useState(() => summarizeAdlib(loadAdlibState()))
+  const [showAdlib, setShowAdlib] = useState(false)
 
   const schedule = useMemo(
     () => buildStepSchedule(stepDurationsMin),
@@ -829,13 +830,13 @@ export default function App() {
         id: 3,
         label: 'Step 4',
         range: formatMinuteRange(stepStartSecs[3], stepEndAts[3]),
-        title: 'Free Practice',
-        detail: 'Open session — play what you want',
+        title: 'Ad-lib Formula',
+        detail: adlibSummary,
         durationMin: stepDurationsMin[3],
         startSec: stepStartSecs[3],
       },
     ],
-    [melodyGuide, stepDurationsMin, stepStartSecs, stepEndAts],
+    [melodyGuide, adlibSummary, stepDurationsMin, stepStartSecs, stepEndAts],
   )
 
   const [remaining, setRemaining] = useState(DEFAULT_STEP_DURATIONS_MIN.reduce((a, b) => a + b, 0) * 60)
@@ -869,7 +870,6 @@ export default function App() {
   const stepFileRefs = useRef({})
   const stepImageWindowRefs = useRef({})
   const melodyYoutubeWindowRef = useRef(null)
-  const freePracticeYoutubeWindowRef = useRef(null)
   const prevActiveStepRef = useRef(0)
 
   const elapsed = totalSeconds - remaining
@@ -1125,16 +1125,10 @@ export default function App() {
     if (!win) notifyPopupBlocked()
   }, [today, scaleFocusDay, melodyChords, melodyGuide, notifyPopupBlocked])
 
-  /** 4단계 자유 연습용 유튜브 열기 */
-  const showFreePracticeYoutube = useCallback(() => {
-    const win = openYoutubeWatchWindow(
-      freePracticeYoutubeWindowRef.current,
-      FREE_PRACTICE_YOUTUBE,
-      'eguitar-free-practice-youtube',
-    )
-    freePracticeYoutubeWindowRef.current = win
-    if (!win) notifyPopupBlocked()
-  }, [notifyPopupBlocked])
+  /** 4단계 애드립 공식 연습 창 열기 (앱 안 화면이라 팝업 차단 없음) */
+  const showAdlibPractice = useCallback(() => {
+    setShowAdlib(true)
+  }, [])
 
   // 타이머 진행 중 단계 진입 시: 현재 단계 자료를 열고, 기존 팝업은 유지
   useEffect(() => {
@@ -1157,9 +1151,9 @@ export default function App() {
       showMelodyYoutube(true)
     }
 
-    // 4단계 진입: 자유 연습용 유튜브 열기
+    // 4단계 진입: 애드립 공식 연습 열기
     if (activeStep === 3 && prev !== 3) {
-      showFreePracticeYoutube()
+      showAdlibPractice()
     }
 
     prevActiveStepRef.current = activeStep
@@ -1170,7 +1164,7 @@ export default function App() {
     steps,
     showStepImage,
     showMelodyYoutube,
-    showFreePracticeYoutube,
+    showAdlibPractice,
   ])
 
   const handleStartPause = () => {
@@ -1193,7 +1187,7 @@ export default function App() {
       } else if (currentStep === 2) {
         showMelodyYoutube(true)
       } else if (currentStep === 3) {
-        showFreePracticeYoutube()
+        showAdlibPractice()
       }
 
       void ensureNotificationPermission()
@@ -1808,15 +1802,15 @@ export default function App() {
                             <>
                               <button
                                 type="button"
-                                onClick={showFreePracticeYoutube}
-                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 bg-stone-800 px-2.5 py-1.5 text-[11px] font-medium text-stone-200 hover:border-red-500/50 hover:bg-stone-700 hover:text-red-300"
-                                title="Open Free Practice YouTube playlist home"
+                                onClick={showAdlibPractice}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20"
+                                title="애드립 공식 백킹트랙 연습 열기"
                               >
-                                <Video size={14} />
-                                Watch on YouTube
+                                <AdlibIcon size={14} />
+                                백킹트랙 연습
                               </button>
                               <span className="text-[10px] text-stone-500">
-                                Backing Track Playlist
+                                기타 애드립의 공식
                               </span>
                             </>
                           )}
@@ -1856,6 +1850,13 @@ export default function App() {
       <PlaylistPdf
         open={showPlaylistPdf}
         onClose={() => setShowPlaylistPdf(false)}
+      />
+      <AdlibPractice
+        open={showAdlib}
+        onClose={() => setShowAdlib(false)}
+        onSummaryChange={setAdlibSummary}
+        timerText={formatTime(remaining)}
+        timerRunning={running}
       />
 
       {/* 팝업 차단 안내 */}

@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# 유료 교재 음원은 절대 커밋하지 않음 (앱에서 기기로 직접 불러옴)
+*.mp3
+*.wav
+*.zip
+book/
