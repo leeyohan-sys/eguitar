@@ -38,6 +38,98 @@ export function AdlibIcon({ size = 20 }) {
   )
 }
 
+function getFullscreenPopupFeatures() {
+  return [
+    `width=${window.screen.availWidth}`,
+    `height=${window.screen.availHeight}`,
+    'left=0',
+    'top=0',
+    'menubar=no',
+    'toolbar=no',
+    'location=yes',
+    'status=no',
+    'scrollbars=yes',
+    'resizable=yes',
+  ].join(',')
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+}
+
+/** 교재 PDF를 화면 전체 팝업 창으로 열기 (PDF 쪽 번호 = 인쇄 쪽수 + 1) */
+function openBookWindow(existingWindow, pdfUrl, chapter, printedPage) {
+  const pages = [{ label: `본문 p.${chapter.page}`, page: chapter.page }]
+  if (chapter.lickPage) pages.push({ label: `릭 p.${chapter.lickPage}`, page: chapter.lickPage })
+  const src = (page) => `${pdfUrl}#page=${page + PDF_PAGE_OFFSET}&view=FitH`
+  const title = `${chapter.title} · 기타 애드립의 공식`
+  const html = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0c0a09; color: #fafaf9; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; }
+    .toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 1rem; background: #1c1917; border-bottom: 1px solid #44403c; }
+    .title-text { margin-right: auto; font-size: 0.875rem; font-weight: 600; color: #fbbf24; }
+    .toolbar button { height: 2.25rem; padding: 0 0.75rem; border: 1px solid #57534e; border-radius: 0.5rem; background: #292524; color: #fafaf9; font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
+    .toolbar button:hover { border-color: #f59e0b; color: #fbbf24; }
+    .toolbar button.active { border-color: #f59e0b; background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
+    .toolbar button.close { width: 2.25rem; padding: 0; font-size: 1.125rem; }
+    iframe { flex: 1; width: 100%; border: 0; background: #1c1917; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span class="title-text">${escapeHtml(title)}</span>
+    ${pages
+      .map(
+        (p) =>
+          `<button type="button" data-src="${escapeHtml(src(p.page))}" class="${p.page === printedPage ? 'active' : ''}">${escapeHtml(p.label)}</button>`,
+      )
+      .join('')}
+    <button type="button" class="close" title="닫기" onclick="window.close()">✕</button>
+  </div>
+  <iframe id="book" title="기타 애드립의 공식" src="${escapeHtml(src(printedPage))}"></iframe>
+  <script>
+    document.querySelectorAll('button[data-src]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var frame = document.getElementById('book')
+        var next = frame.cloneNode()
+        next.src = btn.getAttribute('data-src')
+        frame.replaceWith(next)
+        document.querySelectorAll('button[data-src]').forEach(function (b) { b.classList.toggle('active', b === btn) })
+      })
+    })
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') window.close() })
+  </script>
+</body>
+</html>`
+
+  let popup = existingWindow && !existingWindow.closed ? existingWindow : null
+  if (!popup) {
+    popup = window.open('', 'eguitar-adlib-book', getFullscreenPopupFeatures())
+    if (!popup) {
+      window.alert('팝업이 차단되었습니다. 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 다시 눌러 주세요.')
+      return null
+    }
+    try {
+      popup.moveTo(0, 0)
+      popup.resizeTo(window.screen.availWidth, window.screen.availHeight)
+    } catch {
+      // 일부 브라우저는 창 크기 조절 제한
+    }
+  }
+  popup.document.open()
+  popup.document.write(html)
+  popup.document.close()
+  popup.focus()
+  return popup
+}
+
 function formatClock(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00'
   const s = Math.floor(sec)
@@ -75,7 +167,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   }, [state, onSummaryChange])
 
   const startedRef = useRef(false)
-  const bookPageRef = useRef(null)
 
   // 교재 PDF는 파일을 복사하지 않고 그 자리의 파일을 가리키는 주소만 만든다
   const setPdf = useCallback((file) => {
@@ -84,10 +175,12 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     setPdfUrl(pdfUrlRef.current)
   }, [])
 
-  // 책은 앱 안 팝업 화면에서 연다 (PDF 쪽 번호 = 인쇄 쪽수 + 1)
-  const [bookPage, setBookPage] = useState(null)
+  // 책은 1·2단계 참고 이미지처럼 화면 전체 크기 팝업 창으로 연다
+  const bookWindowRef = useRef(null)
   const openBookPage = (printedPage) => {
-    if (pdfUrl) setBookPage(printedPage)
+    if (!pdfUrl) return
+    const win = openBookWindow(bookWindowRef.current, pdfUrl, chapter, printedPage)
+    bookWindowRef.current = win
   }
 
   const loadFromDir = useCallback(async (handle) => {
@@ -180,9 +273,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   useEffect(() => {
     if (!open) return undefined
     const onKey = (e) => {
-      if (e.key !== 'Escape') return
-      if (bookPageRef.current != null) setBookPage(null)
-      else onClose()
+      if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -289,7 +380,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     })
   }
 
-  bookPageRef.current = bookPage
   if (!open) return null
 
 
@@ -613,57 +703,6 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
           </p>
         </div>
       </div>
-
-      {/* 책 보기 팝업 */}
-      {bookPage != null && pdfUrl && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-2 sm:p-4" role="dialog" aria-label="교재 보기">
-          <div className="flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-stone-600 bg-stone-950 shadow-2xl">
-            <div className="flex items-center justify-between gap-2 border-b border-stone-800 px-3 py-2">
-              <p className="truncate text-sm font-bold text-amber-300">
-                {chapter.title} · 책 p.{bookPage}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setBookPage(chapter.page)}
-                  className={[
-                    'h-9 rounded-lg border px-2.5 text-xs font-bold',
-                    bookPage === chapter.page ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-stone-600 text-stone-300 hover:bg-stone-800',
-                  ].join(' ')}
-                >
-                  본문 p.{chapter.page}
-                </button>
-                {chapter.lickPage && (
-                  <button
-                    type="button"
-                    onClick={() => setBookPage(chapter.lickPage)}
-                    className={[
-                      'h-9 rounded-lg border px-2.5 text-xs font-bold',
-                      bookPage === chapter.lickPage ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-stone-600 text-stone-300 hover:bg-stone-800',
-                    ].join(' ')}
-                  >
-                    릭 p.{chapter.lickPage}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setBookPage(null)}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-stone-600 text-stone-300 hover:bg-stone-800"
-                  aria-label="책 닫기"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-            <iframe
-              key={bookPage}
-              title="기타 애드립의 공식"
-              src={`${pdfUrl}#page=${bookPage + PDF_PAGE_OFFSET}&view=FitH`}
-              className="min-h-0 w-full flex-1 bg-stone-900"
-            />
-          </div>
-        </div>
-      )}
     </div>
   )
 }
