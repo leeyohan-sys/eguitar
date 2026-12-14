@@ -52,7 +52,7 @@ const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|flac)$/i
 
 /** 파일 경로 → { group, key, genre } */
 export function classifyTrack(path) {
-  const norm = path.normalize('NFC')
+  const norm = path.normalize('NFC').replace(/\\/g, '/')
   const file = norm.split('/').pop() || norm
   const byFile = classifyName(file)
   if (byFile.group !== 'other') return byFile
@@ -251,7 +251,8 @@ async function indexZip(file, zipLabel) {
     const extraLen = v.getUint16(p + 30, true)
     const commentLen = v.getUint16(p + 32, true)
     let lho = v.getUint32(p + 42, true)
-    const name = decodeZipName(cd.subarray(p + 46, p + 46 + nameLen), Boolean(flags & 0x800))
+    // 윈도우 압축 프로그램은 폴더 구분자로 \\ 를 쓰기도 한다
+    const name = decodeZipName(cd.subarray(p + 46, p + 46 + nameLen), Boolean(flags & 0x800)).replace(/\\/g, '/')
     // ZIP64 extra field
     let e = p + 46 + nameLen
     const eEnd = e + extraLen

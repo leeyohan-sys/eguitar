@@ -75,6 +75,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   }, [state, onSummaryChange])
 
   const startedRef = useRef(false)
+  const bookPageRef = useRef(null)
 
   // 교재 PDF는 파일을 복사하지 않고 그 자리의 파일을 가리키는 주소만 만든다
   const setPdf = useCallback((file) => {
@@ -83,11 +84,10 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     setPdfUrl(pdfUrlRef.current)
   }, [])
 
+  // 책은 앱 안 팝업 화면에서 연다 (PDF 쪽 번호 = 인쇄 쪽수 + 1)
+  const [bookPage, setBookPage] = useState(null)
   const openBookPage = (printedPage) => {
-    if (!pdfUrl) return
-    const win = window.open(`${pdfUrl}#page=${printedPage + PDF_PAGE_OFFSET}`, 'eguitar-adlib-book')
-    if (!win) window.alert('팝업이 차단되었습니다. 주소창 오른쪽에서 이 사이트의 팝업을 허용해 주세요.')
-    else win.focus()
+    if (pdfUrl) setBookPage(printedPage)
   }
 
   const loadFromDir = useCallback(async (handle) => {
@@ -180,7 +180,9 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   useEffect(() => {
     if (!open) return undefined
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key !== 'Escape') return
+      if (bookPageRef.current != null) setBookPage(null)
+      else onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -287,6 +289,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     })
   }
 
+  bookPageRef.current = bookPage
   if (!open) return null
 
 
@@ -336,7 +339,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
         <div className="flex flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-5">
           {/* 챕터 선택 */}
-          <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+          <div className="grid grid-cols-7 gap-1.5">
             {CHAPTERS.map((ch) => {
               const active = ch.id === chapter.id
               const done = state.done.includes(ch.id)
@@ -346,7 +349,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   type="button"
                   onClick={() => chooseChapter(ch.id)}
                   className={[
-                    'flex h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border px-2 text-sm font-bold tabular-nums',
+                    'flex h-10 items-center justify-center rounded-xl border text-sm font-bold tabular-nums',
                     active
                       ? 'border-amber-500 bg-amber-500 text-stone-950'
                       : done
@@ -610,6 +613,57 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
           </p>
         </div>
       </div>
+
+      {/* 책 보기 팝업 */}
+      {bookPage != null && pdfUrl && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-2 sm:p-4" role="dialog" aria-label="교재 보기">
+          <div className="flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-stone-600 bg-stone-950 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-stone-800 px-3 py-2">
+              <p className="truncate text-sm font-bold text-amber-300">
+                {chapter.title} · 책 p.{bookPage}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBookPage(chapter.page)}
+                  className={[
+                    'h-9 rounded-lg border px-2.5 text-xs font-bold',
+                    bookPage === chapter.page ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-stone-600 text-stone-300 hover:bg-stone-800',
+                  ].join(' ')}
+                >
+                  본문 p.{chapter.page}
+                </button>
+                {chapter.lickPage && (
+                  <button
+                    type="button"
+                    onClick={() => setBookPage(chapter.lickPage)}
+                    className={[
+                      'h-9 rounded-lg border px-2.5 text-xs font-bold',
+                      bookPage === chapter.lickPage ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-stone-600 text-stone-300 hover:bg-stone-800',
+                    ].join(' ')}
+                  >
+                    릭 p.{chapter.lickPage}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBookPage(null)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-stone-600 text-stone-300 hover:bg-stone-800"
+                  aria-label="책 닫기"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <iframe
+              key={bookPage}
+              title="기타 애드립의 공식"
+              src={`${pdfUrl}#page=${bookPage + PDF_PAGE_OFFSET}&view=FitH`}
+              className="min-h-0 w-full flex-1 bg-stone-900"
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
