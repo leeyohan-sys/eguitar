@@ -109,17 +109,15 @@ function buildPracticeLog(durationsMin, completedAt = Date.now()) {
   }
 }
 
-/** YYYY-MM-DD 키를 보기 좋은 날짜 문자열로 변환 */
-function formatDateLabel(dateKey) {
+/** YYYY-MM-DD 키를 짧은 날짜 문자열(Dec 12)로 변환 */
+function formatShortDate(dateKey) {
   if (!dateKey) return ''
   const [y, m, d] = dateKey.split('-').map(Number)
   if (!y || !m || !d) return dateKey
   const date = new Date(y, m - 1, d)
   return date.toLocaleDateString('en-US', {
-    year: 'numeric',
     month: 'short',
     day: 'numeric',
-    weekday: 'short',
   })
 }
 
@@ -858,7 +856,7 @@ export default function App() {
   const [showTabConvert, setShowTabConvert] = useState(false)
   const [showPlaylistPdf, setShowPlaylistPdf] = useState(false)
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey)
-  const [practiceLogs, setPracticeLogs] = useState({})
+  const [, setPracticeLogs] = useState({})
 
   const stepsRef = useRef(steps)
   stepsRef.current = steps
@@ -1344,10 +1342,6 @@ export default function App() {
     markDateComplete(todayKey)
   }, [isTodayDone, todayKey, markDateComplete])
 
-  const unmarkTodayComplete = useCallback(() => {
-    if (!isTodayDone) return
-    unmarkDateComplete(todayKey)
-  }, [isTodayDone, todayKey, unmarkDateComplete])
 
   const calendarCells = useMemo(() => {
     const first = new Date(viewYear, viewMonth, 1)
@@ -1379,7 +1373,9 @@ export default function App() {
   const progressPct = totalSeconds > 0 ? ((totalSeconds - remaining) / totalSeconds) * 100 : 0
   const elapsedSec = totalSeconds - remaining
   const totalMinutes = Math.round(totalSeconds / 60)
-  const selectedLog = practiceLogs[selectedDateKey] || null
+  const selectedIsToday = selectedDateKey === todayKey
+  const selectedIsFuture = selectedDateKey > todayKey
+  const selectedShortLabel = formatShortDate(selectedDateKey)
   const selectedDone = completedDates.includes(selectedDateKey)
 
   const goPrevMonth = () => {
@@ -1497,82 +1493,36 @@ export default function App() {
               </div>
             </section>
 
-            {/* 달력에서 선택한 날짜의 연습 정보 */}
-            <section className="rounded-2xl border border-stone-700/80 bg-stone-900/80 p-4 shadow-lg shadow-black/20 sm:p-5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                Practice Info
-              </p>
-              <p className="mt-1 text-sm font-bold text-stone-100">
-                {formatDateLabel(selectedDateKey)}
-              </p>
-              <p className="mt-2 text-xs text-stone-400">
-                Status: {selectedDone ? 'Completed' : 'Not completed'}
-              </p>
-              {selectedDateKey < todayKey && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    selectedDone
-                      ? unmarkDateComplete(selectedDateKey)
-                      : markDateComplete(selectedDateKey, Date.now(), { celebrate: false })
-                  }
-                  className={[
-                    'mt-2 w-full rounded-lg px-3 py-2 text-xs font-semibold transition',
-                    selectedDone
-                      ? 'border border-stone-600 text-stone-300 hover:bg-stone-800'
-                      : 'bg-emerald-500/90 text-stone-950 hover:bg-emerald-400',
-                  ].join(' ')}
-                >
-                  {selectedDone ? '이 날 완료 표시 해제' : '이 날 연습 완료로 표시'}
-                </button>
-              )}
-
-              {selectedLog ? (
-                <div className="mt-3 space-y-2 text-xs text-stone-300">
-                  <p className="text-stone-400">
-                    Total: <span className="font-semibold text-stone-200">{selectedLog.totalMinutes} min</span>
-                  </p>
-                  <ul className="space-y-1.5">
-                    {(selectedLog.steps || []).map((step) => (
-                      <li
-                        key={step.id}
-                        className="flex items-center justify-between rounded-md border border-stone-700/70 bg-stone-800/60 px-2 py-1.5"
-                      >
-                        <span className="text-stone-300">{step.title}</span>
-                        <span className="font-mono text-stone-400">{step.minutes}m</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <p className="mt-3 text-xs text-stone-500">
-                  저장된 연습 기록이 없습니다.
-                </p>
-              )}
-            </section>
-
+            {/* 달력에서 선택한 날짜 완료/해제 (오늘이 기본 선택) */}
             <button
               type="button"
-              onClick={isTodayDone ? unmarkTodayComplete : markTodayComplete}
+              disabled={selectedIsFuture}
+              onClick={() =>
+                selectedDone
+                  ? unmarkDateComplete(selectedDateKey)
+                  : markDateComplete(selectedDateKey, Date.now(), {
+                      celebrate: selectedIsToday,
+                    })
+              }
               className={[
                 'flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl px-3 py-3.5 text-sm font-bold shadow-lg transition-all hover:brightness-110 sm:py-4 sm:text-base',
-                isTodayDone
-                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                  : 'bg-emerald-500 text-stone-950 shadow-emerald-900/30',
+                selectedIsFuture
+                  ? 'cursor-not-allowed border border-stone-700 bg-stone-800/60 text-stone-500 shadow-none hover:brightness-100'
+                  : selectedDone
+                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    : 'bg-emerald-500 text-stone-950 shadow-emerald-900/30',
               ].join(' ')}
             >
-              {isTodayDone ? (
-                <>
-                  <Check size={22} strokeWidth={2.5} />
-                  <span className="sm:hidden">Practiced · Unmark</span>
-                  <span className="hidden sm:inline">Practiced today · Unmark</span>
-                </>
-              ) : (
-                <>
-                  <Check size={22} strokeWidth={2.5} />
-                  Mark Practice Done
-                </>
-              )}
+              <Check size={22} strokeWidth={2.5} />
+              {selectedIsFuture
+                ? `${selectedShortLabel} · Not yet`
+                : selectedDone
+                  ? selectedIsToday
+                    ? 'Practiced today · Unmark'
+                    : `Practiced ${selectedShortLabel} · Unmark`
+                  : selectedIsToday
+                    ? 'Mark Practice Done'
+                    : `Mark ${selectedShortLabel} Done`}
             </button>
 
             {/* 기타 자판 외우기 퀴즈 */}
