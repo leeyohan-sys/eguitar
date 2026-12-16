@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   CalendarDays,
+  Ear,
   Check,
   Guitar,
   ImagePlus,
@@ -26,9 +27,6 @@ import {
   savePracticeLog,
   saveStepImage,
 } from './practiceStore.js'
-
-/** 3번(Melody Line) 연습에서 고르는 키 */
-const MELODY_PRACTICE_KEYS = ['C', 'D', 'E', 'F', 'G', 'A']
 
 /** 이미지 업로드를 지원하는 단계 */
 const STEP_IMAGE_CONFIG = {
@@ -103,16 +101,6 @@ function getMelodyGuide(dayOfMonth) {
 const SCALE_FOCUS_YOUTUBE =
   'https://www.youtube.com/watch?v=EFCvyjXUFM0&list=PL-bWLXECK9oQB8l_cwZ6lQMuTHmXMppXP'
 
-/** 코드별 유튜브 연습 링크 */
-const MELODY_YOUTUBE = {
-  C: 'https://www.youtube.com/watch?v=-z7Km5RUqOI&list=PLNOQEpM6CkBpETRGUzFauQoIvMaIVTF1J',
-  D: 'https://www.youtube.com/watch?v=dQnGFlJSz2E&list=PLNOQEpM6CkBr-yIn-Fh7cJ-q4fG-mOyGV',
-  E: 'https://www.youtube.com/watch?v=Vrfk2aJj2Fo&list=PLNOQEpM6CkBqran86XI_vACdV96DFxKRB',
-  F: 'https://www.youtube.com/watch?v=vt5mir1oXU4&list=PLNOQEpM6CkBoQhtm1GgIuL8hSNZVsBTsO',
-  G: 'https://www.youtube.com/watch?v=OuFk61490aE&list=PLNOQEpM6CkBocaUPCbzjbTYjkEX5bCyX2',
-  A: 'https://www.youtube.com/watch?v=kgM3PD0ytsI&list=PLNOQEpM6CkBqtd99EWsPvKcEck1I0JD7J',
-}
-
 const POPUP_BLOCKED_MSG =
   'Pop-up blocked.\n\nClick the pop-up blocker icon in the address bar,\nallow pop-ups for this site (localhost), then try again.'
 
@@ -159,244 +147,6 @@ function openYoutubeWatchWindow(existingWindow, watchUrl, windowName = 'eguitar-
   return popup
 }
 
-/** 3번 연습 창: C~A 키 버튼 (누르면 횟수 +1 후 해당 코드 YouTube로 이동) */
-function openMelodyYoutubeWindow(existingWindow) {
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Melody Line Playing</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      background: #0c0a09;
-      color: #fafaf9;
-      font-family: "Segoe UI", system-ui, sans-serif;
-    }
-    .wrap {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 100vh;
-      padding: 2rem;
-      gap: 1.25rem;
-      text-align: center;
-    }
-    .title {
-      font-size: 1.25rem;
-      font-weight: 700;
-      color: #fbbf24;
-    }
-    .hint {
-      font-size: 0.8125rem;
-      color: #57534e;
-      line-height: 1.6;
-    }
-    .keys-box {
-      margin-top: 0.75rem;
-      width: 100%;
-      max-width: 30rem;
-      padding-top: 1.25rem;
-      border-top: 1px solid #292524;
-    }
-    .keys-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      margin-bottom: 0.75rem;
-      font-size: 0.8125rem;
-      color: #a8a29e;
-    }
-    .keys-total b { color: #fbbf24; font-variant-numeric: tabular-nums; }
-    .undo-btn {
-      margin-left: 0.5rem;
-      padding: 0.2rem 0.5rem;
-      border-radius: 0.4rem;
-      border: 1px solid #57534e;
-      background: transparent;
-      color: #a8a29e;
-      font-size: 0.75rem;
-      cursor: pointer;
-    }
-    .undo-btn:hover { color: #fafaf9; border-color: #a8a29e; }
-    .undo-btn[hidden] { display: none; }
-    .keys {
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      gap: 0.5rem;
-    }
-    .key-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 0.3rem;
-      padding: 0.7rem 0.25rem;
-      border-radius: 0.75rem;
-      border: 1px solid #57534e;
-      background: #292524;
-      color: #fafaf9;
-      cursor: pointer;
-    }
-    .key-btn:hover { border-color: #f59e0b; color: #fbbf24; }
-    .key-btn.last {
-      border-color: #f59e0b;
-      background: rgba(245, 158, 11, 0.15);
-      color: #fbbf24;
-    }
-    .key-name { font-size: 1.25rem; font-weight: 700; line-height: 1; }
-    .key-count { font-size: 0.75rem; color: #a8a29e; font-variant-numeric: tabular-nums; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <p class="title">Melody Line Playing</p>
-    <p class="hint">키를 누르면 그 코드의 YouTube 영상이 열리고 연습 횟수가 1 올라가요.<br>Esc 로 닫기</p>
-    <div class="keys-box">
-      <div class="keys-head">
-        <span>키별 누적 연습 횟수</span>
-        <span class="keys-total">총 <b id="keys-total">0</b>회<button type="button" class="undo-btn" id="undo-btn" hidden></button></span>
-      </div>
-      <div class="keys" id="keys"></div>
-    </div>
-  </div>
-  <script>
-    // 키별 누적 연습 횟수: 앱과 같은 IndexedDB(eguitar-practice / app-state)에 저장
-    const PRACTICE_KEYS = ${JSON.stringify(MELODY_PRACTICE_KEYS)};
-    const KEY_YOUTUBE = ${JSON.stringify(MELODY_YOUTUBE)};
-    const COUNTS_KEY = "melody-key-counts";
-    let counts = {};
-    let lastKey = null;
-    function openDb() {
-      return new Promise((resolve, reject) => {
-        const req = indexedDB.open("eguitar-practice", 2);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains("step-images")) db.createObjectStore("step-images");
-          if (!db.objectStoreNames.contains("app-state")) db.createObjectStore("app-state");
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-    async function loadCounts() {
-      try {
-        const db = await openDb();
-        const value = await new Promise((resolve, reject) => {
-          const req = db.transaction("app-state", "readonly").objectStore("app-state").get(COUNTS_KEY);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-      } catch {
-        return {};
-      }
-    }
-    async function saveCounts() {
-      try {
-        const db = await openDb();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction("app-state", "readwrite");
-          tx.objectStore("app-state").put(counts, COUNTS_KEY);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      } catch {
-        // 저장 실패 시 무시
-      }
-    }
-    const keysEl = document.getElementById("keys");
-    const totalEl = document.getElementById("keys-total");
-    const undoBtn = document.getElementById("undo-btn");
-    function render() {
-      keysEl.innerHTML = "";
-      let total = 0;
-      PRACTICE_KEYS.forEach((key) => {
-        const count = Number(counts[key]) || 0;
-        total += count;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "key-btn" + (key === lastKey ? " last" : "");
-        btn.setAttribute("aria-label", key + " 코드 YouTube 열기, 연습 1회 추가 (현재 " + count + "회)");
-        btn.innerHTML = '<span class="key-name">' + key + '</span><span class="key-count">' + count + "회</span>";
-        btn.addEventListener("click", async () => {
-          await change(key, 1);
-          // embed 대신 YouTube watch 페이지로 이동 → 오른쪽 플레이리스트 표시
-          if (KEY_YOUTUBE[key]) window.location.href = KEY_YOUTUBE[key];
-        });
-        keysEl.appendChild(btn);
-      });
-      totalEl.textContent = String(total);
-      undoBtn.hidden = !lastKey;
-      if (lastKey) undoBtn.textContent = lastKey + " −1 되돌리기";
-    }
-    async function change(key, delta) {
-      // 다른 창에서 바뀐 값도 반영하도록 저장 직전에 다시 읽음
-      counts = await loadCounts();
-      counts = { ...counts, [key]: Math.max(0, (Number(counts[key]) || 0) + delta) };
-      lastKey = delta > 0 ? key : null;
-      render();
-      await saveCounts();
-    }
-    undoBtn.addEventListener("click", () => {
-      if (lastKey) change(lastKey, -1);
-    });
-    render();
-    loadCounts().then((value) => {
-      counts = value;
-      render();
-    });
-
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") window.close();
-    });
-  </script>
-</body>
-</html>`
-
-  const windowName = 'eguitar-melody-youtube'
-
-  if (existingWindow && !existingWindow.closed) {
-    existingWindow.document.open()
-    existingWindow.document.write(html)
-    existingWindow.document.close()
-    existingWindow.focus()
-    try {
-      existingWindow.moveTo(0, 0)
-      existingWindow.resizeTo(window.screen.availWidth, window.screen.availHeight)
-    } catch {
-      // 일부 브라우저는 창 크기 조절 제한
-    }
-    return existingWindow
-  }
-
-  const features = getFullscreenPopupFeatures()
-
-  const popup = window.open('', windowName, features)
-  if (!popup) {
-    window.alert(POPUP_BLOCKED_MSG)
-    return null
-  }
-
-  popup.document.open()
-  popup.document.write(html)
-  popup.document.close()
-  popup.focus()
-
-  try {
-    popup.moveTo(0, 0)
-    popup.resizeTo(window.screen.availWidth, window.screen.availHeight)
-  } catch {
-    // 일부 브라우저는 창 크기 조절 제한
-  }
-
-  return popup
-}
 
 /** 업로드 이미지를 적당히 축소 (IndexedDB 저장용) */
 function resizeImageFile(file, maxWidth = 1400, quality = 0.8) {
@@ -920,10 +670,39 @@ export default function App() {
       return
     }
 
-    const win = openMelodyYoutubeWindow(melodyYoutubeWindowRef.current)
+    // 이미 키 선택 창이 열려 있으면 다시 불러오지 않고 앞으로만 (코드 인식이 끊기지 않도록)
+    const existing = melodyYoutubeWindowRef.current
+    if (existing && !existing.closed) {
+      let isMelodyPage = false
+      try {
+        isMelodyPage = existing.location.search.includes('melody=1')
+      } catch {
+        // YouTube 등 다른 사이트로 넘어간 창은 읽을 수 없음
+      }
+      if (isMelodyPage) {
+        existing.focus()
+        return
+      }
+    }
+    const url = `${window.location.pathname}?melody=1`
+    const win = window.open(url, 'eguitar-melody-youtube', getFullscreenPopupFeatures())
     melodyYoutubeWindowRef.current = win
     if (!win) notifyPopupBlocked()
   }, [today, scaleFocusDay, notifyPopupBlocked])
+
+  /** 아무 노래 코드 보기 창 열기 (이미 열려 있으면 앞으로만) */
+  const chordWindowRef = useRef(null)
+  const showChordWindow = useCallback(() => {
+    const existing = chordWindowRef.current
+    if (existing && !existing.closed) {
+      existing.focus()
+      return
+    }
+    const url = `${window.location.pathname}?chords=1`
+    const win = window.open(url, 'eguitar-chords', getFullscreenPopupFeatures())
+    chordWindowRef.current = win
+    if (!win) notifyPopupBlocked()
+  }, [notifyPopupBlocked])
 
   /** 4단계 애드립 공식 연습 창 열기 (앱 안 화면이라 팝업 차단 없음) */
   const showAdlibPractice = useCallback(() => {
@@ -1295,6 +1074,16 @@ export default function App() {
             >
               <PlaylistPdfIcon size={20} />
               PDF 만들기
+            </button>
+
+            {/* 아무 노래나 YouTube 로 띄우고 지금 코드 보기 */}
+            <button
+              type="button"
+              onClick={showChordWindow}
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-sm font-bold text-amber-300 transition hover:bg-amber-500/20"
+            >
+              <Ear size={20} />
+              코드 보기
             </button>
           </aside>
 

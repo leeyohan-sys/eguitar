@@ -9,6 +9,7 @@ const APP_KEYS = {
   timerState: 'timer-state',
   stepDurations: 'step-durations',
   practiceLogs: 'practice-logs',
+  melodyKeyCounts: 'melody-key-counts',
 }
 
 /** localStorage → IndexedDB 이전용 (기존 사용자 데이터 보존) */
@@ -164,6 +165,22 @@ export async function savePracticeLog(dateKey, log) {
     ...prev,
     [dateKey]: log,
   })
+}
+
+/** 3번(Melody Line) 키별 누적 연습 횟수 불러오기 { C: 3, D: 1, ... } */
+export async function loadMelodyKeyCounts() {
+  const value = await getAppValue(APP_KEYS.melodyKeyCounts)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return value
+}
+
+/** 3번(Melody Line) 키별 누적 연습 횟수 저장 */
+export async function saveMelodyKeyCounts(counts) {
+  try {
+    await setAppValue(APP_KEYS.melodyKeyCounts, counts)
+  } catch {
+    // 저장 실패 시 무시
+  }
 }
 
 /** localStorage에 남아 있는 예전 이미지를 IndexedDB로 이전 */
