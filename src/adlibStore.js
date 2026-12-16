@@ -174,7 +174,19 @@ export async function dirPermission(handle, request = false) {
 export async function pickDir() {
   const handle = await window.showDirectoryPicker({ id: 'eguitar-adlib-book', mode: 'read' })
   await saveDir(handle)
+  await keepStorage()
   return handle
+}
+
+/** 브라우저가 저장 공간이 부족할 때 기억해 둔 폴더 위치를 지우지 않도록 요청 */
+export async function keepStorage() {
+  try {
+    if (navigator.storage?.persist && !(await navigator.storage.persisted())) {
+      await navigator.storage.persist()
+    }
+  } catch {
+    // 지원하지 않는 브라우저는 무시
+  }
 }
 
 function mimeFor(path) {
@@ -343,6 +355,89 @@ async function findPdf(items) {
   if (pdfs.length === 0) return null
   const best = pdfs.find((it) => it.path.normalize('NFC').includes('애드립')) || pdfs[0]
   return best.getFile()
+}
+
+/**
+ * 교재 PDF 안의 링크(QR 코드 위에 걸린 시연 영상 주소)를 쪽별로 읽기.
+ * 주소는 코드에 넣지 않고, 사용자 PC의 PDF에서 그때그때 읽는다.
+ * 반환: [{ pdfPage: 1부터 시작하는 PDF 쪽, url }]
+ */
+export async function extractPdfLinks(file) {
+  if (!file) return []
+  try {
+    const text = new TextDecoder('latin1').decode(await file.arrayBuffer())
+    // 번호 → 사전(dict) 본문 (stream 데이터는 제외)
+    const objs = new Map()
+    const objRe = /(\d+) 0 obj/g
+    let m
+    while ((m = objRe.exec(text))) {
+      const start = objRe.lastIndex
+      const end = text.indexOf('endobj', start)
+      if (end < 0) break
+      let body = text.slice(start, end)
+      const streamAt = body.indexOf('stream')
+      if (streamAt >= 0) body = body.slice(0, streamAt)
+      objs.set(Number(m[1]), body)
+      objRe.lastIndex = end
+    }
+
+    // 링크 주석: 번호 → 주소
+    const uris = new Map()
+    for (const [n, body] of objs) {
+      const u = body.match(/\/URI\s*\(([^)]*)\)/)
+      if (u && /\/Subtype\s*\/Link/.test(body)) uris.set(n, u[1])
+    }
+    if (uris.size === 0) return []
+
+    // 쪽 순서: 페이지 트리를 따라가며 정리
+    const isPages = (body) => /\/Type\s*\/Pages\b/.test(body)
+    const rootN = [...objs].find(([, body]) => isPages(body) && !/\/Parent\b/.test(body))?.[0]
+    const order = []
+    const walk = (n, depth) => {
+      const body = objs.get(n)
+      if (!body || depth > 20) return
+      if (isPages(body)) {
+        const kids = body.match(/\/Kids\s*\[([^\]]*)\]/)
+        if (!kids) return
+        for (const k of kids[1].matchAll(/(\d+) 0 R/g)) walk(Number(k[1]), depth + 1)
+      } else {
+        order.push(n)
+      }
+    }
+    if (rootN !== undefined) walk(rootN, 0)
+
+    const links = []
+    order.forEach((n, i) => {
+      const annots = objs.get(n)?.match(/\/Annots\s*\[([^\]]*)\]/)
+      if (!annots) return
+      for (const r of annots[1].matchAll(/(\d+) 0 R/g)) {
+        const url = uris.get(Number(r[1]))
+        if (url) links.push({ pdfPage: i + 1, url })
+      }
+    })
+    return links
+  } catch {
+    return []
+  }
+}
+
+/** 챕터에 해당하는 시연 영상 링크 (다음 챕터 시작 전까지, YouTube 재생목록만, 중복 제거) */
+export function chapterDemoLinks(links, chapterId) {
+  const idx = CHAPTERS.findIndex((c) => c.id === chapterId)
+  if (idx < 0 || !links?.length) return []
+  const sorted = [...CHAPTERS].sort((a, b) => a.page - b.page)
+  const ch = CHAPTERS[idx]
+  const next = sorted.find((c) => c.page > ch.page)
+  const from = ch.page + PDF_PAGE_OFFSET
+  const to = next ? next.page + PDF_PAGE_OFFSET : Infinity
+  const seen = new Set()
+  return links.filter((l) => {
+    if (l.pdfPage < from || l.pdfPage >= to) return false
+    if (!/youtube\.com\/(playlist|watch)|youtu\.be\//.test(l.url)) return false
+    if (seen.has(l.url)) return false
+    seen.add(l.url)
+    return true
+  })
 }
 
 /** 직접 고른 파일(폴더 기억이 안 되는 브라우저용, 이번 접속 동안만) */

@@ -15,27 +15,20 @@ import FretboardQuiz, { FretboardIcon } from './FretboardQuiz.jsx'
 import GuitarTuner, { TunerIcon } from './GuitarTuner.jsx'
 import TabConvert, { TabConvertIcon } from './TabConvert.jsx'
 import PlaylistPdf, { PlaylistPdfIcon } from './PlaylistPdf.jsx'
-import AdlibPractice, { AdlibIcon } from './AdlibPractice.jsx'
+import { AdlibIcon } from './AdlibPractice.jsx'
+import { TIMER_CHANNEL } from './AdlibWindow.jsx'
 import { loadAdlibState, summarizeAdlib } from './adlibStore.js'
 import {
   loadAllStepImages,
   loadCompletedDates,
   loadPracticeLogs,
-  loadStepDurations,
-  loadTimerState,
   saveCompletedDates,
   savePracticeLog,
-  saveStepDurations,
   saveStepImage,
-  saveTimerState,
 } from './practiceStore.js'
 
-/** 기본 단계 시간(분): Stroke / Scale / Melody / Ad-lib */
-const DEFAULT_STEP_DURATIONS_MIN = [15, 15, 10, 20]
-/** 예전 기본값 → 신규 기본값으로 한 번 교체 */
-const LEGACY_DEFAULT_STEP_DURATIONS_MIN = [10, 10, 10, 30]
-const MIN_STEP_MINUTES = 1
-const MAX_STEP_MINUTES = 120
+/** 3번(Melody Line) 연습에서 고르는 키 */
+const MELODY_PRACTICE_KEYS = ['C', 'D', 'E', 'F', 'G', 'A']
 
 /** 이미지 업로드를 지원하는 단계 */
 const STEP_IMAGE_CONFIG = {
@@ -43,47 +36,6 @@ const STEP_IMAGE_CONFIG = {
   1: { windowName: 'eguitar-scale-image' },
 }
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-
-/** 단계 시간(분) 정규화 — 예전 기본값이면 신규 기본값으로 교체 */
-function normalizeStepDurations(durations) {
-  if (!Array.isArray(durations) || durations.length !== 4) {
-    return [...DEFAULT_STEP_DURATIONS_MIN]
-  }
-  const sameAsLegacy = durations.every(
-    (value, i) => Math.round(Number(value)) === LEGACY_DEFAULT_STEP_DURATIONS_MIN[i],
-  )
-  if (sameAsLegacy) return [...DEFAULT_STEP_DURATIONS_MIN]
-  return durations.map((value) => {
-    const n = Math.round(Number(value))
-    if (!Number.isFinite(n)) return MIN_STEP_MINUTES
-    return Math.min(MAX_STEP_MINUTES, Math.max(MIN_STEP_MINUTES, n))
-  })
-}
-
-/** 단계 시간으로 시작/종료 초·전체 초 계산 */
-function buildStepSchedule(durationsMin) {
-  const mins = normalizeStepDurations(durationsMin)
-  const startSecs = []
-  const endAts = []
-  let cursor = 0
-  mins.forEach((min) => {
-    startSecs.push(cursor)
-    cursor += min * 60
-    endAts.push(cursor)
-  })
-  return {
-    durationsMin: mins,
-    startSecs,
-    endAts,
-    totalSeconds: cursor,
-  }
-}
-
-/** 초 구간을 분 표시로 (예: 00–10 min) */
-function formatMinuteRange(startSec, endSec) {
-  const toMin = (sec) => String(Math.floor(sec / 60)).padStart(2, '0')
-  return `${toMin(startSec)}–${toMin(endSec)} min`
-}
 
 /** YYYY-MM-DD 형식으로 날짜 키 생성 */
 function toDateKey(date) {
@@ -93,21 +45,11 @@ function toDateKey(date) {
   return `${y}-${m}-${d}`
 }
 
-/** 달력 상세 보기에 쓰는 연습 기록 객체 생성 */
-const PRACTICE_STEP_TITLES = ['Stroke Practice', 'Scale Practice', 'Melody Line Playing', 'Ad-lib Formula']
-function buildPracticeLog(durationsMin, completedAt = Date.now()) {
-  const mins = Array.isArray(durationsMin)
-    ? durationsMin.map((v) => Math.round(Number(v)) || 0)
-    : []
+/** 달력 상세 보기에 쓰는 연습 기록 객체 생성 (스톱워치 경과 분) */
+function buildPracticeLog(elapsedSec, completedAt = Date.now()) {
   return {
     completedAt,
-    totalMinutes: mins.reduce((a, b) => a + b, 0),
-    stepDurationsMin: [...mins],
-    steps: mins.map((minutes, id) => ({
-      id,
-      title: PRACTICE_STEP_TITLES[id] || `Step ${id + 1}`,
-      minutes,
-    })),
+    totalMinutes: Math.round((Number(elapsedSec) || 0) / 60),
   }
 }
 
@@ -153,8 +95,8 @@ function getMelodyChordPair(dayOfMonth) {
 /** 날짜의 일의 자리에 따른 멜로디 연습 안내 */
 function getMelodyGuide(dayOfMonth) {
   const pair = getMelodyChordPair(dayOfMonth)
-  if (pair.length === 0) return 'Scale Focus Practice'
-  return `${pair.join(', ')} Melody Line`
+  // 날짜별 코드(F, E 등) 표시는 하지 않음 — 키는 YouTube 연습 창에서 직접 고름
+  return pair.length === 0 ? 'Scale Focus Practice' : ''
 }
 
 /** 10·20·30일 스케일 집중 연습 유튜브 */
@@ -174,22 +116,9 @@ const MELODY_YOUTUBE = {
 const POPUP_BLOCKED_MSG =
   'Pop-up blocked.\n\nClick the pop-up blocker icon in the address bar,\nallow pop-ups for this site (localhost), then try again.'
 
-/** 날짜별 오늘 연습할 코드 목록 (연습 순서) */
-function getMelodyChordsForDay(dayOfMonth) {
-  return getMelodyChordPair(dayOfMonth)
-}
-
 /** 10·20·30일 스케일 집중일 */
 function isScaleFocusDay(dayOfMonth) {
   return dayOfMonth % 10 === 0
-}
-
-/** 3단계 시작 시 자동으로 열 유튜브 URL (첫 번째 코드 또는 스케일) */
-function getMelodyAutoYoutubeUrl(dayOfMonth) {
-  if (isScaleFocusDay(dayOfMonth)) return SCALE_FOCUS_YOUTUBE
-  const chords = getMelodyChordPair(dayOfMonth)
-  if (chords.length === 0) return null
-  return MELODY_YOUTUBE[chords[0]]
 }
 
 /** 멜로디 연습에 유튜브가 있는 날 */
@@ -230,17 +159,8 @@ function openYoutubeWatchWindow(existingWindow, watchUrl, windowName = 'eguitar-
   return popup
 }
 
-/** 악보 멜로디 연습 — 코드 선택 팝업 (수동 선택용) */
-function openMelodyYoutubeWindow(existingWindow, chords, guideText) {
-  if (chords.length === 0) return null
-
-  const linksHtml = chords
-    .map((chord) => {
-      const url = MELODY_YOUTUBE[chord]
-      return `<button type="button" class="chord-btn" data-watch="${url}">${chord} Chord</button>`
-    })
-    .join('')
-
+/** 3번 연습 창: C~A 키 버튼 (누르면 횟수 +1 후 해당 코드 YouTube로 이동) */
+function openMelodyYoutubeWindow(existingWindow) {
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -271,52 +191,167 @@ function openMelodyYoutubeWindow(existingWindow, chords, guideText) {
       font-weight: 700;
       color: #fbbf24;
     }
-    .guide {
-      font-size: 0.9375rem;
-      color: #a8a29e;
-    }
-    .links {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 0.75rem;
-    }
-    .chord-btn {
-      padding: 0.75rem 1.5rem;
-      border-radius: 0.75rem;
-      border: 1px solid #57534e;
-      background: #292524;
-      color: #fafaf9;
-      font-size: 1rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .chord-btn:hover {
-      border-color: #f59e0b;
-      background: rgba(245, 158, 11, 0.12);
-      color: #fbbf24;
-    }
     .hint {
       font-size: 0.8125rem;
       color: #57534e;
       line-height: 1.6;
     }
+    .keys-box {
+      margin-top: 0.75rem;
+      width: 100%;
+      max-width: 30rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid #292524;
+    }
+    .keys-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+      font-size: 0.8125rem;
+      color: #a8a29e;
+    }
+    .keys-total b { color: #fbbf24; font-variant-numeric: tabular-nums; }
+    .undo-btn {
+      margin-left: 0.5rem;
+      padding: 0.2rem 0.5rem;
+      border-radius: 0.4rem;
+      border: 1px solid #57534e;
+      background: transparent;
+      color: #a8a29e;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .undo-btn:hover { color: #fafaf9; border-color: #a8a29e; }
+    .undo-btn[hidden] { display: none; }
+    .keys {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 0.5rem;
+    }
+    .key-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.7rem 0.25rem;
+      border-radius: 0.75rem;
+      border: 1px solid #57534e;
+      background: #292524;
+      color: #fafaf9;
+      cursor: pointer;
+    }
+    .key-btn:hover { border-color: #f59e0b; color: #fbbf24; }
+    .key-btn.last {
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.15);
+      color: #fbbf24;
+    }
+    .key-name { font-size: 1.25rem; font-weight: 700; line-height: 1; }
+    .key-count { font-size: 0.75rem; color: #a8a29e; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <p class="title">Melody Line Playing</p>
-    <p class="guide">${guideText}</p>
-    <div class="links">${linksHtml}</div>
-    <p class="hint">Tap a chord to open its YouTube playlist.<br>Press Esc to close</p>
+    <p class="hint">키를 누르면 그 코드의 YouTube 영상이 열리고 연습 횟수가 1 올라가요.<br>Esc 로 닫기</p>
+    <div class="keys-box">
+      <div class="keys-head">
+        <span>키별 누적 연습 횟수</span>
+        <span class="keys-total">총 <b id="keys-total">0</b>회<button type="button" class="undo-btn" id="undo-btn" hidden></button></span>
+      </div>
+      <div class="keys" id="keys"></div>
+    </div>
   </div>
   <script>
-    document.querySelectorAll(".chord-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        // embed 대신 YouTube watch 페이지로 이동 → 오른쪽 플레이리스트 표시
-        window.location.href = btn.dataset.watch;
+    // 키별 누적 연습 횟수: 앱과 같은 IndexedDB(eguitar-practice / app-state)에 저장
+    const PRACTICE_KEYS = ${JSON.stringify(MELODY_PRACTICE_KEYS)};
+    const KEY_YOUTUBE = ${JSON.stringify(MELODY_YOUTUBE)};
+    const COUNTS_KEY = "melody-key-counts";
+    let counts = {};
+    let lastKey = null;
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open("eguitar-practice", 2);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("step-images")) db.createObjectStore("step-images");
+          if (!db.objectStoreNames.contains("app-state")) db.createObjectStore("app-state");
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
       });
+    }
+    async function loadCounts() {
+      try {
+        const db = await openDb();
+        const value = await new Promise((resolve, reject) => {
+          const req = db.transaction("app-state", "readonly").objectStore("app-state").get(COUNTS_KEY);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      } catch {
+        return {};
+      }
+    }
+    async function saveCounts() {
+      try {
+        const db = await openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction("app-state", "readwrite");
+          tx.objectStore("app-state").put(counts, COUNTS_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch {
+        // 저장 실패 시 무시
+      }
+    }
+    const keysEl = document.getElementById("keys");
+    const totalEl = document.getElementById("keys-total");
+    const undoBtn = document.getElementById("undo-btn");
+    function render() {
+      keysEl.innerHTML = "";
+      let total = 0;
+      PRACTICE_KEYS.forEach((key) => {
+        const count = Number(counts[key]) || 0;
+        total += count;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "key-btn" + (key === lastKey ? " last" : "");
+        btn.setAttribute("aria-label", key + " 코드 YouTube 열기, 연습 1회 추가 (현재 " + count + "회)");
+        btn.innerHTML = '<span class="key-name">' + key + '</span><span class="key-count">' + count + "회</span>";
+        btn.addEventListener("click", async () => {
+          await change(key, 1);
+          // embed 대신 YouTube watch 페이지로 이동 → 오른쪽 플레이리스트 표시
+          if (KEY_YOUTUBE[key]) window.location.href = KEY_YOUTUBE[key];
+        });
+        keysEl.appendChild(btn);
+      });
+      totalEl.textContent = String(total);
+      undoBtn.hidden = !lastKey;
+      if (lastKey) undoBtn.textContent = lastKey + " −1 되돌리기";
+    }
+    async function change(key, delta) {
+      // 다른 창에서 바뀐 값도 반영하도록 저장 직전에 다시 읽음
+      counts = await loadCounts();
+      counts = { ...counts, [key]: Math.max(0, (Number(counts[key]) || 0) + delta) };
+      lastKey = delta > 0 ? key : null;
+      render();
+      await saveCounts();
+    }
+    undoBtn.addEventListener("click", () => {
+      if (lastKey) change(lastKey, -1);
     });
+    render();
+    loadCounts().then((value) => {
+      counts = value;
+      render();
+    });
+
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") window.close();
     });
@@ -361,21 +396,6 @@ function openMelodyYoutubeWindow(existingWindow, chords, guideText) {
   }
 
   return popup
-}
-
-/** 경과 초(elapsed)로 현재 단계 인덱스 계산 */
-function stepIndexFromElapsed(elapsed, endAts) {
-  for (let i = 0; i < endAts.length; i += 1) {
-    if (elapsed < endAts[i]) return i
-  }
-  return Math.max(0, endAts.length - 1)
-}
-
-/** 경과 시간 기준으로 이미 끝난 단계 id 목록 */
-function getFinishedStepIds(elapsed, endAts) {
-  return endAts.map((endAt, id) => (elapsed >= endAt ? id : null)).filter(
-    (id) => id !== null,
-  )
 }
 
 /** 업로드 이미지를 적당히 축소 (IndexedDB 저장용) */
@@ -678,84 +698,6 @@ function openStepImageWindow(existingWindow, dataUrl, title, windowName) {
   return popup
 }
 
-/** endAt 기준으로 남은 초 계산 (벽시계) */
-function remainingFromEndAt(endAt) {
-  return Math.max(0, (endAt - Date.now()) / 1000)
-}
-
-/** 짧은 알람음 (Web Audio) */
-function playAlarmSound() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext
-    if (!Ctx) return
-    const ctx = new Ctx()
-    const now = ctx.currentTime
-
-    ;[0, 0.18, 0.36].forEach((offset, i) => {
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = 'sine'
-      osc.frequency.value = i === 2 ? 880 : 660
-      gain.gain.setValueAtTime(0.0001, now + offset)
-      gain.gain.exponentialRampToValueAtTime(0.25, now + offset + 0.02)
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.15)
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start(now + offset)
-      osc.stop(now + offset + 0.16)
-    })
-
-    // 오디오 컨텍스트 정리
-    setTimeout(() => ctx.close().catch(() => {}), 800)
-  } catch {
-    // 오디오 미지원 환경은 무시
-  }
-}
-
-/** 시스템 알림 + 진동 + 사운드 */
-async function fireStepAlarm(step, isSessionEnd) {
-  playAlarmSound()
-
-  if (navigator.vibrate) {
-    navigator.vibrate(isSessionEnd ? [300, 120, 300, 120, 400] : [220, 100, 220])
-  }
-
-  const title = isSessionEnd ? 'Practice session complete!' : `${step.label} complete`
-  const body = isSessionEnd
-    ? 'Full session finished. Nice work!'
-    : `${step.title} is done. Move on to the next block.`
-
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification(title, {
-        body,
-        icon: `${import.meta.env.BASE_URL}favicon.svg`,
-        tag: `eguitar-step-${step.id}`,
-        renotify: true,
-      })
-    } catch {
-      // 일부 브라우저는 Notification 생성 실패 가능
-    }
-  }
-
-  return { title, body }
-}
-
-async function ensureNotificationPermission() {
-  try {
-    if (typeof Notification === 'undefined') return
-    if (Notification.permission === 'default') {
-      // 브라우저가 권한 창을 안 띄워도 타이머가 멈추지 않도록 타임아웃
-      await Promise.race([
-        Notification.requestPermission(),
-        new Promise((resolve) => setTimeout(resolve, 1500)),
-      ])
-    }
-  } catch {
-    // 알림 미지원/차단 시 무시
-  }
-}
-
 export default function App() {
   // 앱을 켜 둔 채 자정이 지나도 '오늘'이 갱신되도록 상태로 관리
   const [today, setToday] = useState(() => new Date())
@@ -777,74 +719,46 @@ export default function App() {
     }
   }, [])
   const melodyGuide = getMelodyGuide(today.getDate())
-  const melodyChords = useMemo(
-    () => getMelodyChordsForDay(today.getDate()),
-    [today],
-  )
   const scaleFocusDay = useMemo(() => isScaleFocusDay(today.getDate()), [today])
   const melodyYoutubeAvailable = useMemo(
     () => hasMelodyYoutube(today.getDate()),
     [today],
   )
 
-  const [stepDurationsMin, setStepDurationsMin] = useState(DEFAULT_STEP_DURATIONS_MIN)
   const [adlibSummary, setAdlibSummary] = useState(() => summarizeAdlib(loadAdlibState()))
-  const [showAdlib, setShowAdlib] = useState(false)
+  const adlibWindowRef = useRef(null)
 
-  const schedule = useMemo(
-    () => buildStepSchedule(stepDurationsMin),
-    [stepDurationsMin],
-  )
-  const { endAts: stepEndAts, startSecs: stepStartSecs, totalSeconds } = schedule
+  // 애드립 팝업 창에서 진도를 바꾸면 4번 카드 요약도 갱신
+  useEffect(() => {
+    const refresh = () => setAdlibSummary(summarizeAdlib(loadAdlibState()))
+    const onStorage = (e) => {
+      if (!e.key || e.key === 'eguitar-adlib-state') refresh()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', refresh)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
 
   const steps = useMemo(
     () => [
-      {
-        id: 0,
-        label: 'Step 1',
-        range: formatMinuteRange(stepStartSecs[0], stepEndAts[0]),
-        title: 'Stroke Practice',
-        detail: 'Rhythm & picking accuracy',
-        durationMin: stepDurationsMin[0],
-        startSec: stepStartSecs[0],
-      },
-      {
-        id: 1,
-        label: 'Step 2',
-        range: formatMinuteRange(stepStartSecs[1], stepEndAts[1]),
-        title: 'Scale Practice',
-        detail: 'Position shifts & fretting',
-        durationMin: stepDurationsMin[1],
-        startSec: stepStartSecs[1],
-      },
-      {
-        id: 2,
-        label: 'Step 3',
-        range: formatMinuteRange(stepStartSecs[2], stepEndAts[2]),
-        title: 'Melody Line Playing',
-        detail: melodyGuide,
-        durationMin: stepDurationsMin[2],
-        startSec: stepStartSecs[2],
-      },
-      {
-        id: 3,
-        label: 'Step 4',
-        range: formatMinuteRange(stepStartSecs[3], stepEndAts[3]),
-        title: 'Ad-lib Formula',
-        detail: adlibSummary,
-        durationMin: stepDurationsMin[3],
-        startSec: stepStartSecs[3],
-      },
+      { id: 0, label: 'Step 1', title: 'Stroke Practice', detail: 'Rhythm & picking accuracy' },
+      { id: 1, label: 'Step 2', title: 'Scale Practice', detail: 'Position shifts & fretting' },
+      { id: 2, label: 'Step 3', title: 'Melody Line Playing', detail: melodyGuide },
+      { id: 3, label: 'Step 4', title: 'Ad-lib Formula', detail: adlibSummary },
     ],
-    [melodyGuide, adlibSummary, stepDurationsMin, stepStartSecs, stepEndAts],
+    [melodyGuide, adlibSummary],
   )
 
-  const [remaining, setRemaining] = useState(DEFAULT_STEP_DURATIONS_MIN.reduce((a, b) => a + b, 0) * 60)
+  // 스톱워치: Start 후 계속 흐름. 단계(1~4)는 카드를 눌러 직접 고르고 시간은 건드리지 않음
+  const [elapsed, setElapsed] = useState(0)
   const [running, setRunning] = useState(false)
-  const [endAt, setEndAt] = useState(null)
-  const [notifiedEnds, setNotifiedEnds] = useState([])
+  /** 실행 중일 때 경과 0초에 해당하는 시각 (elapsed = (now - runStartAt) / 1000) */
+  const [runStartAt, setRunStartAt] = useState(null)
+  const [activeStep, setActiveStep] = useState(0)
   const [completedDates, setCompletedDates] = useState([])
-  const [storageReady, setStorageReady] = useState(false)
   const [showCelebrate, setShowCelebrate] = useState(false)
   const [showCompleteSuggest, setShowCompleteSuggest] = useState(false)
   const [alarmToast, setAlarmToast] = useState(null)
@@ -859,25 +773,14 @@ export default function App() {
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey)
   const [, setPracticeLogs] = useState({})
 
-  const stepsRef = useRef(steps)
-  stepsRef.current = steps
-  const totalSecondsRef = useRef(totalSeconds)
-  totalSecondsRef.current = totalSeconds
-  const stepEndAtsRef = useRef(stepEndAts)
-  stepEndAtsRef.current = stepEndAts
-  const notifiedRef = useRef(notifiedEnds)
-  notifiedRef.current = notifiedEnds
   const stepFileRefs = useRef({})
   const stepImageWindowRefs = useRef({})
   const melodyYoutubeWindowRef = useRef(null)
   const prevActiveStepRef = useRef(0)
 
-  const elapsed = totalSeconds - remaining
-  const activeStep = stepIndexFromElapsed(elapsed, stepEndAts)
   const isTodayDone = completedDates.includes(todayKey)
-  const isTodayDoneRef = useRef(isTodayDone)
-  isTodayDoneRef.current = isTodayDone
-  const markDateCompleteRef = useRef(() => {})
+  const elapsedRef = useRef(elapsed)
+  elapsedRef.current = elapsed
 
   /** IndexedDB에서 저장 데이터 불러오기 (기존 localStorage 데이터 자동 이전) */
   useEffect(() => {
@@ -885,149 +788,64 @@ export default function App() {
     Promise.all([
       loadAllStepImages(),
       loadCompletedDates(),
-      loadTimerState(),
-      loadStepDurations(),
       loadPracticeLogs(),
     ])
-      .then(([images, dates, savedTimer, durations, logs]) => {
+      .then(([images, dates, logs]) => {
         if (cancelled) return
-        const nextDurations = normalizeStepDurations(durations)
-        const nextSchedule = buildStepSchedule(nextDurations)
-        // 앱이 닫혀 있는 동안 타이머가 끝났다면 끝난 날짜로 연습 완료 기록
-        if (
-          savedTimer &&
-          savedTimer.running &&
-          typeof savedTimer.endAt === 'number' &&
-          savedTimer.endAt <= Date.now()
-        ) {
-          const finishedKey = toDateKey(new Date(savedTimer.endAt))
-          if (!dates.includes(finishedKey)) {
-            dates = [...dates, finishedKey]
-            void saveCompletedDates(dates)
-          }
-          if (!logs[finishedKey]) {
-            const log = buildPracticeLog(nextDurations, savedTimer.endAt)
-            logs = { ...logs, [finishedKey]: log }
-            void savePracticeLog(finishedKey, log)
-          }
-        }
-        setStepDurationsMin(nextDurations)
-        // 예전 기본값에서 바뀐 경우 IndexedDB에도 반영
-        if (
-          Array.isArray(durations) &&
-          durations.length === 4 &&
-          durations.every(
-            (value, i) =>
-              Math.round(Number(value)) === LEGACY_DEFAULT_STEP_DURATIONS_MIN[i],
-          )
-        ) {
-          void saveStepDurations(nextDurations)
-        }
         setStepImages(images)
         setCompletedDates(dates)
         setPracticeLogs(logs)
-        // 새로고침/첫 진입: 오늘 날짜 + Step 1부터, Start 활성화
-        const freshRemaining = nextSchedule.totalSeconds
+        // 새로고침/첫 진입: 오늘 날짜 + Step 1, 스톱워치 00:00:00
         setSelectedDateKey(todayKey)
         setViewYear(today.getFullYear())
         setViewMonth(today.getMonth())
-        setRemaining(freshRemaining)
+        setElapsed(0)
         setRunning(false)
-        setEndAt(null)
-        setNotifiedEnds([])
-        notifiedRef.current = []
+        setRunStartAt(null)
+        setActiveStep(0)
         prevActiveStepRef.current = 0
-        void saveTimerState({
-          remaining: freshRemaining,
-          running: false,
-          endAt: null,
-          notifiedEnds: [],
-        })
-        setStorageReady(true)
       })
       .catch(() => {
-        if (!cancelled) setStorageReady(true)
+        // 불러오기 실패 시 기본값으로 진행
       })
     return () => {
       cancelled = true
     }
   }, [])
 
-  /** 상태 영속화 (초기 로드 전에는 기본값으로 덮어쓰지 않음) */
-  useEffect(() => {
-    if (!storageReady) return
-    saveTimerState({
-      remaining,
-      running,
-      endAt,
-      notifiedEnds,
-    })
-  }, [remaining, running, endAt, notifiedEnds, storageReady])
-
-  /** 새로 끝난 단계에 알람 발송 */
-  const processStepEnds = useCallback(async (nextRemaining) => {
-    const nextElapsed = totalSecondsRef.current - nextRemaining
-    const finished = getFinishedStepIds(nextElapsed, stepEndAtsRef.current)
-    const pending = finished.filter((id) => !notifiedRef.current.includes(id))
-    if (pending.length === 0) return
-
-    const updated = [...notifiedRef.current, ...pending]
-    notifiedRef.current = updated
-    setNotifiedEnds(updated)
-
-    // 백그라운드에서 여러 단계가 지났으면 마지막만 토스트, 알림은 각각
-    for (const id of pending) {
-      const step = stepsRef.current[id]
-      const isSessionEnd = id === 3
-      const info = await fireStepAlarm(step, isSessionEnd)
-      setAlarmToast(info)
-    }
-  }, [])
-
-  /** 벽시계 기준으로 남은 시간 동기화 */
+  /** 벽시계 기준으로 경과 시간 동기화 */
   const syncFromClock = useCallback(() => {
-    if (!running || !endAt) return
-    const next = remainingFromEndAt(endAt)
-    setRemaining(next)
-    processStepEnds(next)
-    if (next <= 0) {
-      setRunning(false)
-      setEndAt(null)
-      setRemaining(0)
-      // 세션이 끝까지 진행되면 버튼을 누르지 않아도 끝난 날짜로 자동 완료 기록
-      markDateCompleteRef.current(toDateKey(new Date(endAt)), endAt)
-    }
-  }, [running, endAt, processStepEnds])
+    if (!running || !runStartAt) return
+    setElapsed(Math.max(0, (Date.now() - runStartAt) / 1000))
+  }, [running, runStartAt])
 
   // 실행 중: 짧은 간격으로 벽시계 동기화 (백그라운드 복귀 시에도 정확)
   useEffect(() => {
-    if (!running || !endAt) return undefined
+    if (!running || !runStartAt) return undefined
     syncFromClock()
     const id = setInterval(syncFromClock, 250)
     return () => clearInterval(id)
-  }, [running, endAt, syncFromClock])
+  }, [running, runStartAt, syncFromClock])
 
-  // 단계 종료 시각에 맞춰 알람 예약 (백그라운드에서도 가능한 한 정각에 울리도록)
+  // 애드립 팝업 창에 스톱워치 표시 전달
+  const timerChannelRef = useRef(null)
+  const timerMsgRef = useRef({ text: '00:00', running: false })
+  timerMsgRef.current = { text: formatTime(elapsed), running }
   useEffect(() => {
-    if (!running || !endAt) return undefined
-
-    const timers = []
-    const sessionStartAt = endAt - totalSeconds * 1000
-
-    stepEndAts.forEach((endSec, stepId) => {
-      if (notifiedRef.current.includes(stepId)) return
-      const fireAt = sessionStartAt + endSec * 1000
-      const delay = fireAt - Date.now()
-      if (delay <= 0) return
-      timers.push(
-        setTimeout(() => {
-          syncFromClock()
-        }, delay + 30),
-      )
-    })
-
-    return () => timers.forEach(clearTimeout)
-  }, [running, endAt, syncFromClock, totalSeconds, stepEndAts])
+    if (typeof BroadcastChannel === 'undefined') return undefined
+    const channel = new BroadcastChannel(TIMER_CHANNEL)
+    timerChannelRef.current = channel
+    channel.onmessage = (e) => {
+      if (e.data?.type === 'request') channel.postMessage(timerMsgRef.current)
+    }
+    return () => {
+      channel.close()
+      timerChannelRef.current = null
+    }
+  }, [])
+  useEffect(() => {
+    timerChannelRef.current?.postMessage(timerMsgRef.current)
+  }, [elapsed, running])
 
   // 탭 복귀 / 화면 켜짐 시 즉시 동기화
   useEffect(() => {
@@ -1086,24 +904,10 @@ export default function App() {
     if (!win) notifyPopupBlocked()
   }, [notifyPopupBlocked])
 
-  /** 악보 멜로디 연습 유튜브 (autoOpenFirst: 3단계 시작 시 첫 코드/스케일 자동 열기) */
-  const showMelodyYoutube = useCallback((autoOpenFirst = false) => {
+  /** 멜로디 연습 창 열기 (스케일 집중일은 스케일 영상, 그 외는 C~A 키 선택 창) */
+  const showMelodyYoutube = useCallback(() => {
     const day = today.getDate()
     if (!hasMelodyYoutube(day)) return
-
-    if (autoOpenFirst) {
-      const autoUrl = getMelodyAutoYoutubeUrl(day)
-      if (autoUrl) {
-        const win = openYoutubeWatchWindow(
-          melodyYoutubeWindowRef.current,
-          autoUrl,
-          'eguitar-melody-youtube',
-        )
-        melodyYoutubeWindowRef.current = win
-        if (!win) notifyPopupBlocked()
-        return
-      }
-    }
 
     if (scaleFocusDay) {
       const win = openYoutubeWatchWindow(
@@ -1116,21 +920,25 @@ export default function App() {
       return
     }
 
-    const win = openMelodyYoutubeWindow(
-      melodyYoutubeWindowRef.current,
-      melodyChords,
-      melodyGuide,
-    )
+    const win = openMelodyYoutubeWindow(melodyYoutubeWindowRef.current)
     melodyYoutubeWindowRef.current = win
     if (!win) notifyPopupBlocked()
-  }, [today, scaleFocusDay, melodyChords, melodyGuide, notifyPopupBlocked])
+  }, [today, scaleFocusDay, notifyPopupBlocked])
 
   /** 4단계 애드립 공식 연습 창 열기 (앱 안 화면이라 팝업 차단 없음) */
   const showAdlibPractice = useCallback(() => {
-    setShowAdlib(true)
-  }, [])
+    const existing = adlibWindowRef.current
+    if (existing && !existing.closed) {
+      existing.focus()
+      return
+    }
+    const url = `${window.location.pathname}?adlib=1`
+    const win = window.open(url, 'eguitar-adlib', getFullscreenPopupFeatures())
+    adlibWindowRef.current = win
+    if (!win) notifyPopupBlocked()
+  }, [notifyPopupBlocked])
 
-  // 타이머 진행 중 단계 진입 시: 현재 단계 자료를 열고, 기존 팝업은 유지
+  // 스톱워치 진행 중 카드로 단계를 바꾸면: 그 단계 자료를 열고, 기존 팝업은 유지
   useEffect(() => {
     if (!running) {
       prevActiveStepRef.current = activeStep
@@ -1140,15 +948,21 @@ export default function App() {
     const prev = prevActiveStepRef.current
     if (prev === activeStep) return
 
+    // 1단계 진입: 스트로크 이미지 열기
+    if (activeStep === 0 && prev !== 0) {
+      const img = stepImages[0]
+      if (img) showStepImage(0, img, steps[0].title)
+    }
+
     // 2단계 진입: 스케일 이미지 열기 (1단계 창은 그대로)
     if (activeStep === 1 && prev !== 1) {
       const img = stepImages[1]
       if (img) showStepImage(1, img, steps[1].title)
     }
 
-    // 3단계 진입: 멜로디 유튜브 열기
+    // 3단계 진입: 멜로디 연습 창(키 선택) 열기
     if (activeStep === 2 && prev !== 2) {
-      showMelodyYoutube(true)
+      showMelodyYoutube()
     }
 
     // 4단계 진입: 애드립 공식 연습 열기
@@ -1168,15 +982,11 @@ export default function App() {
   ])
 
   const handleStartPause = () => {
-    if (remaining <= 0) return
-
     if (!running) {
-      // 타이머를 먼저 시작하고, 알림 권한은 백그라운드로 요청
-      const nextEndAt = Date.now() + remaining * 1000
-      const currentStep = stepIndexFromElapsed(totalSeconds - remaining, stepEndAts)
+      const currentStep = activeStep
       const stepImage = stepImages[currentStep]
 
-      setEndAt(nextEndAt)
+      setRunStartAt(Date.now() - elapsed * 1000)
       setRunning(true)
 
       // 현재 단계 참고 창 열기 (이미 열린 이전 단계 창은 닫지 않음)
@@ -1185,17 +995,15 @@ export default function App() {
       } else if (currentStep === 1) {
         if (stepImage) showStepImage(1, stepImage, steps[1].title)
       } else if (currentStep === 2) {
-        showMelodyYoutube(true)
+        showMelodyYoutube()
       } else if (currentStep === 3) {
         showAdlibPractice()
       }
-
-      void ensureNotificationPermission()
     } else {
-      // 일시정지: 벽시계 기준으로 남은 시간 확정
-      const rem = endAt ? remainingFromEndAt(endAt) : remaining
-      setRemaining(rem)
-      setEndAt(null)
+      // 일시정지: 벽시계 기준으로 경과 시간 확정
+      const now = runStartAt ? Math.max(0, (Date.now() - runStartAt) / 1000) : elapsed
+      setElapsed(now)
+      setRunStartAt(null)
       setRunning(false)
     }
   }
@@ -1221,80 +1029,14 @@ export default function App() {
 
   const handleReset = () => {
     setRunning(false)
-    setEndAt(null)
-    setRemaining(totalSeconds)
-    setNotifiedEnds([])
-    notifiedRef.current = []
+    setRunStartAt(null)
+    setElapsed(0)
+    setActiveStep(0)
   }
 
-  /** 단계 시간(분) 변경 — 타이머 실행 중에는 변경 불가 */
-  const handleStepDurationChange = (stepId, nextMin) => {
-    if (running) return
-
-    const nextDurations = normalizeStepDurations(
-      stepDurationsMin.map((min, id) => (id === stepId ? nextMin : min)),
-    )
-    const nextSchedule = buildStepSchedule(nextDurations)
-    const oldElapsed = Math.max(0, totalSeconds - remaining)
-    const keptElapsed = Math.min(oldElapsed, nextSchedule.totalSeconds)
-    const nextRemaining = nextSchedule.totalSeconds - keptElapsed
-    const already = getFinishedStepIds(keptElapsed, nextSchedule.endAts)
-
-    setStepDurationsMin(nextDurations)
-    setRemaining(nextRemaining)
-    setNotifiedEnds(already)
-    notifiedRef.current = already
-    void saveStepDurations(nextDurations)
-  }
-
-  /** 기본 시간(15/15/10/20)으로 복원 */
-  const handleResetDurations = () => {
-    if (running) return
-    const nextDurations = [...DEFAULT_STEP_DURATIONS_MIN]
-    const nextSchedule = buildStepSchedule(nextDurations)
-    setStepDurationsMin(nextDurations)
-    setRemaining(nextSchedule.totalSeconds)
-    setNotifiedEnds([])
-    notifiedRef.current = []
-    void saveStepDurations(nextDurations)
-  }
-
-  /** 슬라이더로 경과 시간(세션 위치) 조절 */
-  const handleTimeSliderChange = (elapsedSec) => {
-    const clamped = Math.max(0, Math.min(totalSeconds, elapsedSec))
-    const nextRemaining = totalSeconds - clamped
-
-    setRemaining(nextRemaining)
-
-    if (running) {
-      if (nextRemaining <= 0) {
-        setRunning(false)
-        setEndAt(null)
-        setRemaining(0)
-        if (!isTodayDoneRef.current) {
-          setShowCompleteSuggest(true)
-        }
-      } else {
-        setEndAt(Date.now() + nextRemaining * 1000)
-      }
-    }
-
-    // 슬라이더 이동에 맞춰 단계 알림 상태도 동기화
-    const already = getFinishedStepIds(clamped, stepEndAts)
-    setNotifiedEnds(already)
-    notifiedRef.current = already
-  }
-
-  /** 단계 선택 시 해당 단계 시작 시각으로 타이머 이동 */
+  /** 카드 선택: 현재 단계만 바꾸고 스톱워치는 그대로 흐름 */
   const selectStep = (step) => {
-    setRunning(false)
-    setEndAt(null)
-    const rem = totalSeconds - step.startSec
-    setRemaining(rem)
-    // 이미 지난 단계 종료 알림은 스킵 처리
-    const already = getFinishedStepIds(step.startSec, stepEndAts)
-    setNotifiedEnds(already)
-    notifiedRef.current = already
+    setActiveStep(step.id)
   }
 
   /** 특정 날짜를 연습 완료로 기록 (오늘·지난 날짜 모두) */
@@ -1308,7 +1050,7 @@ export default function App() {
         return next
       })
       // 날짜별 연습 기록 저장 (달력 상세 보기용), 기존 기록은 유지
-      const log = buildPracticeLog(stepDurationsMin, completedAt)
+      const log = buildPracticeLog(elapsedRef.current, completedAt)
       setPracticeLogs((prev) => {
         if (prev[dateKey]) return prev
         void savePracticeLog(dateKey, log)
@@ -1317,9 +1059,8 @@ export default function App() {
       setShowCompleteSuggest(false)
       if (celebrate) setShowCelebrate(true)
     },
-    [stepDurationsMin],
+    [],
   )
-  markDateCompleteRef.current = markDateComplete
 
   /** 특정 날짜의 연습 완료 표시 해제 */
   const unmarkDateComplete = useCallback((dateKey) => {
@@ -1364,9 +1105,6 @@ export default function App() {
     month: 'long',
     year: 'numeric',
   })
-  const progressPct = totalSeconds > 0 ? ((totalSeconds - remaining) / totalSeconds) * 100 : 0
-  const elapsedSec = totalSeconds - remaining
-  const totalMinutes = Math.round(totalSeconds / 60)
   const selectedIsToday = selectedDateKey === todayKey
   const selectedIsFuture = selectedDateKey > todayKey
   const selectedShortLabel = formatShortDate(selectedDateKey)
@@ -1572,28 +1310,7 @@ export default function App() {
                   running ? 'timer-running' : '',
                 ].join(' ')}
               >
-                {formatTime(remaining)}
-              </div>
-
-              <div className="mx-auto mt-5 w-full max-w-md px-1 sm:mt-6">
-                <input
-                  type="range"
-                  min={0}
-                  max={totalSeconds}
-                  step={1}
-                  value={elapsedSec}
-                  onChange={(e) => handleTimeSliderChange(Number(e.target.value))}
-                  className="timer-slider"
-                  style={{ '--progress': `${progressPct}%` }}
-                  aria-label="Seek practice time"
-                />
-                <div className="mt-2 flex justify-between gap-2 text-[10px] tabular-nums text-stone-500 sm:text-[11px]">
-                  <span>00:00</span>
-                  <span className="min-w-0 truncate text-center text-stone-400">
-                    {formatTime(remaining)} left · {steps[activeStep].range}
-                  </span>
-                  <span>{formatTime(totalSeconds)}</span>
-                </div>
+                {formatTime(elapsed)}
               </div>
 
               <p className="mt-3 px-1 text-sm text-stone-400">
@@ -1604,7 +1321,6 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleStartPause}
-                  disabled={remaining <= 0}
                   className="flex h-14 min-w-[148px] flex-1 items-center justify-center gap-2 rounded-2xl bg-amber-500 px-6 text-base font-bold text-stone-950 shadow-md shadow-amber-900/40 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40 sm:min-w-[160px] sm:flex-none sm:px-8"
                 >
                   {running ? (
@@ -1637,25 +1353,12 @@ export default function App() {
                   <h2 className="text-sm font-semibold text-stone-200 sm:text-base">
                     Practice Blocks
                   </h2>
-                  <span className="shrink-0 text-xs text-stone-500">
-                    {totalMinutes} min
-                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleResetDurations}
-                  disabled={running}
-                  className="shrink-0 rounded-lg px-2 py-1.5 text-[11px] text-stone-500 hover:bg-stone-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
-                  title="Reset to 15 / 15 / 10 / 20 min"
-                >
-                  Reset times
-                </button>
               </div>
 
               <ul className="grid gap-3 lg:grid-cols-2">
                 {steps.map((step) => {
                   const isActive = activeStep === step.id
-                  const isFinished = notifiedEnds.includes(step.id)
                   const hasImageUpload = Boolean(STEP_IMAGE_CONFIG[step.id])
                   const stepImage = stepImages[step.id]
                   return (
@@ -1678,16 +1381,10 @@ export default function App() {
                               'mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm font-bold sm:h-9 sm:w-9',
                               isActive
                                 ? 'bg-amber-500 text-stone-950'
-                                : isFinished
-                                  ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-stone-800 text-stone-400',
+                                : 'bg-stone-800 text-stone-400',
                             ].join(' ')}
                           >
-                            {isFinished && !isActive ? (
-                              <Check size={18} strokeWidth={2.5} />
-                            ) : (
-                              step.id + 1
-                            )}
+                            {step.id + 1}
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
@@ -1699,13 +1396,12 @@ export default function App() {
                               >
                                 {step.title}
                               </span>
-                              <span className="shrink-0 text-xs text-stone-500">
-                                {step.range}
+                            </span>
+                            {step.detail && (
+                              <span className="mt-1 block text-xs leading-relaxed text-stone-400">
+                                {step.detail}
                               </span>
-                            </span>
-                            <span className="mt-1 block text-xs leading-relaxed text-stone-400">
-                              {step.detail}
-                            </span>
+                            )}
                           </span>
                           {isActive && (
                             <span className="mt-1.5 hidden h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 sm:block" />
@@ -1713,47 +1409,6 @@ export default function App() {
                         </button>
 
                         <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-1.5">
-                          {/* 단계 시간(분) 조절 */}
-                          <div className="inline-flex items-center gap-0.5 rounded-xl border border-stone-600 bg-stone-800/80 p-0.5">
-                            <button
-                              type="button"
-                              disabled={running || step.durationMin <= MIN_STEP_MINUTES}
-                              onClick={() =>
-                                handleStepDurationChange(step.id, step.durationMin - 1)
-                              }
-                              className="flex h-9 w-9 items-center justify-center rounded-lg text-lg text-stone-300 hover:bg-stone-700 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-30"
-                              aria-label={`Decrease ${step.title} duration`}
-                            >
-                              −
-                            </button>
-                            <label className="flex items-center gap-0.5 px-0.5">
-                              <input
-                                type="number"
-                                min={MIN_STEP_MINUTES}
-                                max={MAX_STEP_MINUTES}
-                                value={step.durationMin}
-                                disabled={running}
-                                onChange={(e) =>
-                                  handleStepDurationChange(step.id, e.target.value)
-                                }
-                                className="w-11 bg-transparent text-center text-base font-semibold tabular-nums text-stone-100 outline-none disabled:opacity-50"
-                                aria-label={`${step.title} minutes`}
-                              />
-                              <span className="pr-1 text-[10px] text-stone-500">min</span>
-                            </label>
-                            <button
-                              type="button"
-                              disabled={running || step.durationMin >= MAX_STEP_MINUTES}
-                              onClick={() =>
-                                handleStepDurationChange(step.id, step.durationMin + 1)
-                              }
-                              className="flex h-9 w-9 items-center justify-center rounded-lg text-lg text-stone-300 hover:bg-stone-700 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-30"
-                              aria-label={`Increase ${step.title} duration`}
-                            >
-                              +
-                            </button>
-                          </div>
-
                           {hasImageUpload && (
                             <>
                               <button
@@ -1790,11 +1445,11 @@ export default function App() {
                                 <Video size={14} />
                                 Watch on YouTube
                               </button>
-                              <span className="text-[10px] text-stone-500">
-                                {scaleFocusDay
-                                  ? 'Scale Focus'
-                                  : `${melodyChords.join(' · ')} Chords`}
-                              </span>
+                              {scaleFocusDay && (
+                                <span className="text-[10px] text-stone-500">
+                                  Scale Focus
+                                </span>
+                              )}
                             </>
                           )}
 
@@ -1851,13 +1506,6 @@ export default function App() {
         open={showPlaylistPdf}
         onClose={() => setShowPlaylistPdf(false)}
       />
-      <AdlibPractice
-        open={showAdlib}
-        onClose={() => setShowAdlib(false)}
-        onSummaryChange={setAdlibSummary}
-        timerText={formatTime(remaining)}
-        timerRunning={running}
-      />
 
       {/* 팝업 차단 안내 */}
       {popupNotice && (
@@ -1888,7 +1536,7 @@ export default function App() {
               🎸
             </div>
             <p className="text-xl font-bold text-emerald-300">
-              {totalMinutes}-min practice complete!
+              {Math.round(elapsed / 60)}-min practice complete!
             </p>
             <p className="mt-2 text-sm text-stone-400">
               Log today&apos;s session on the practice calendar?

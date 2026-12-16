@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, Check, FolderOpen, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
+import { BookOpen, Check, FolderOpen, Video, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
 import {
   CHAPTERS,
   GROUPS,
@@ -7,12 +7,15 @@ import {
   PDF_PAGE_OFFSET,
   PROGRESSIONS,
   canPickFolder,
+  chapterDemoLinks,
   classifyTrack,
   dirPermission,
   displayName,
+  extractPdfLinks,
   getChapter,
   indexDir,
   indexPickedFiles,
+  keepStorage,
   loadAdlibState,
   loadSavedDir,
   pickDir,
@@ -149,7 +152,7 @@ function SpeedInput({ value, onChange }) {
     if (Number.isFinite(n) && text.trim() !== '') onChange(clampSpeed(n))
   }
   return (
-    <label className="flex h-8 items-center rounded-lg border border-amber-500/60 bg-amber-500/10 px-1.5">
+    <label className="flex h-7 items-center rounded-md border border-amber-500/60 bg-amber-500/10 px-1" title="재생 속도">
       <input
         type="text"
         inputMode="decimal"
@@ -164,10 +167,10 @@ function SpeedInput({ value, onChange }) {
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
-        className="w-10 bg-transparent text-center text-sm font-bold tabular-nums text-amber-300 outline-none"
+        className="w-8 bg-transparent text-center text-xs font-bold tabular-nums text-amber-300 outline-none"
         aria-label="재생 속도 (0.50~1.00)"
       />
-      <span className="text-xs font-bold text-amber-300/80">x</span>
+      <span className="text-[10px] font-bold text-amber-300/80">x</span>
     </label>
   )
 }
@@ -182,11 +185,13 @@ function formatClock(sec) {
  * 4단계 — 《기타 애드립의 공식》 백킹트랙 연습
  * 음원은 이 기기 브라우저에만 저장된다 (저장소에 올리지 않음).
  */
-export default function AdlibPractice({ open, onClose, onSummaryChange, timerText, timerRunning }) {
+export default function AdlibPractice({ open, onClose, onSummaryChange, timerText, timerRunning, standalone = false }) {
   const [state, setState] = useState(loadAdlibState)
   const [rawTracks, setRawTracks] = useState([])
   const [pdfUrl, setPdfUrl] = useState('')
   const pdfUrlRef = useRef('')
+  /** 교재 PDF에서 읽은 시연 영상 링크 [{ pdfPage, url }] */
+  const [pdfLinks, setPdfLinks] = useState([])
   // none: 아직 위치 없음 / loading / reconnect: 권한 다시 필요 / ready / error
   const [source, setSource] = useState({ status: 'loading', name: '', handle: null, error: '' })
   const [playing, setPlaying] = useState(false)
@@ -215,6 +220,8 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current)
     pdfUrlRef.current = file ? URL.createObjectURL(new Blob([file], { type: 'application/pdf' })) : ''
     setPdfUrl(pdfUrlRef.current)
+    setPdfLinks([])
+    if (file) void extractPdfLinks(file).then(setPdfLinks)
   }, [])
 
   // 책은 1·2단계 참고 이미지처럼 화면 전체 크기 팝업 창으로 연다
@@ -249,6 +256,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
         setSource({ status: 'none', name: '', handle: null, error: '' })
         return
       }
+      void keepStorage()
       const perm = await dirPermission(handle)
       if (perm === 'granted') await loadFromDir(handle)
       else setSource({ status: 'reconnect', name: handle.name, handle, error: '' })
@@ -416,6 +424,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   }
 
   const isDone = state.done.includes(chapter.id)
+  const demoLinks = chapterDemoLinks(pdfLinks, chapter.id)
   const toggleDone = () => {
     update({
       done: isDone ? state.done.filter((d) => d !== chapter.id) : [...state.done, chapter.id],
@@ -427,20 +436,42 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/80 px-3 py-3 sm:items-center sm:px-6"
-      style={{
-        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
-        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
-      }}
-      role="dialog"
-      aria-modal="true"
+      className={
+        standalone
+          ? 'min-h-screen bg-stone-950'
+          : 'fixed inset-0 z-[60] flex items-end justify-center bg-black/80 px-3 py-3 sm:items-center sm:px-6'
+      }
+      style={
+        standalone
+          ? undefined
+          : {
+              paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+              paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+            }
+      }
+      role={standalone ? 'main' : 'dialog'}
+      aria-modal={standalone ? undefined : 'true'}
       aria-label="애드립 공식 연습"
     >
-      <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-stone-600 bg-stone-950 shadow-2xl">
+      {/* 팝업 창(standalone)에서는 카드 틀 없이 창 전체를 화면으로 쓴다 */}
+      <div
+        className={
+          standalone
+            ? 'mx-auto flex w-full max-w-3xl flex-col'
+            : 'flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-stone-600 bg-stone-950 shadow-2xl'
+        }
+      >
         {/* 헤더 */}
-        <div className="flex items-start justify-between gap-3 border-b border-stone-800 px-4 py-3 sm:px-5">
+        <div
+          className={[
+            'flex items-start justify-between gap-3 border-b border-stone-800',
+            standalone
+              ? 'sticky top-0 z-10 bg-stone-950/95 px-4 py-4 backdrop-blur sm:px-8'
+              : 'px-4 py-3 sm:px-5',
+          ].join(' ')}
+        >
           <div className="min-w-0">
-            <p className="text-sm font-bold text-amber-300 sm:text-base">Step 4 · 애드립 공식</p>
+            <p className={['font-bold text-amber-300', standalone ? 'text-lg sm:text-xl' : 'text-sm sm:text-base'].join(' ')}>Step 4 · 애드립 공식</p>
             <p className="mt-0.5 text-[11px] text-stone-500 sm:text-xs">
               진도 {state.done.length}/{CHAPTERS.length} 완료
             </p>
@@ -458,18 +489,26 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                 {timerText}
               </span>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-stone-600 text-stone-300 hover:bg-stone-800"
-              aria-label="Close"
-            >
-              <X size={18} />
-            </button>
+            {!standalone && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-stone-600 text-stone-300 hover:bg-stone-800"
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-5">
+        <div
+          className={
+            standalone
+              ? 'flex flex-col gap-4 px-4 py-5 sm:px-8'
+              : 'flex flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-5'
+          }
+        >
           {/* 챕터 선택 */}
           <div className="grid grid-cols-7 gap-1.5">
             {CHAPTERS.map((ch) => {
@@ -524,6 +563,25 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                         릭 p.{chapter.lickPage}
                       </button>
                     )}
+                  </div>
+                )}
+                {demoLinks.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {demoLinks.map((link, i) => (
+                      <button
+                        key={link.url}
+                        type="button"
+                        onClick={() => {
+                          const win = window.open(link.url, 'eguitar-adlib-demo')
+                          if (!win) window.alert('팝업이 차단되었습니다. 주소창의 팝업 차단 아이콘에서 이 사이트를 허용해 주세요.')
+                        }}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 text-xs font-bold text-red-300 hover:bg-red-500/20"
+                        title={`책 p.${link.pdfPage - PDF_PAGE_OFFSET} QR 시연 영상`}
+                      >
+                        <Video size={14} />
+                        시연 영상 {demoLinks.length > 1 ? i + 1 : ''} · p.{link.pdfPage - PDF_PAGE_OFFSET}
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -591,13 +649,16 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
           )}
 
           {/* 플레이어 */}
-          <div className="rounded-2xl border border-stone-700/70 bg-stone-900/60 px-4 py-4">
+          <div className="rounded-xl border border-stone-700/70 bg-stone-900/60 px-3 py-2">
             {source.status === 'loading' ? (
               <p className="text-center text-sm text-stone-400">음원 목록 읽는 중…</p>
             ) : source.status === 'reconnect' ? (
               <div className="text-center">
                 <p className="text-sm text-stone-300">
                   &lsquo;{source.name}&rsquo; 폴더를 다시 열려면 허락이 필요합니다.
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
+                  브라우저를 다시 켜면 한 번 더 묻습니다. 크롬이 물을 때 &lsquo;방문할 때마다 허용&rsquo;을 고르면 다음부터는 묻지 않습니다.
                 </p>
                 <button
                   type="button"
@@ -628,91 +689,93 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               </p>
             ) : (
               <>
-                <p className="truncate text-center text-sm font-semibold text-stone-100">
-                  {displayName(selected.path)}
-                </p>
-                <p className="mt-0.5 text-center text-[11px] text-stone-500">
+                {/* 한 줄 요약: 곡 이름 · 장르 · 순서 */}
+                <p className="truncate text-xs text-stone-400">
+                  <span className="font-semibold text-stone-100">{displayName(selected.path)}</span>
+                  {' · '}
                   {selected.genre || `트랙 ${trackIdx + 1}`} · {trackIdx + 1}/{groupTracks.length}
                 </p>
 
-                <input
-                  type="range"
-                  min={0}
-                  max={time.dur || 0}
-                  step={0.1}
-                  value={selected.path === currentPath ? time.cur : 0}
-                  onChange={(e) => {
-                    const audio = audioRef.current
-                    if (audio && selected.path === currentPath) audio.currentTime = Number(e.target.value)
-                  }}
-                  className="mt-3 w-full accent-amber-500"
-                  aria-label="재생 위치"
-                />
-                <div className="flex justify-between text-[11px] tabular-nums text-stone-500">
-                  <span>{formatClock(selected.path === currentPath ? time.cur : 0)}</span>
-                  <span>{formatClock(selected.path === currentPath ? time.dur : 0)}</span>
-                </div>
+                {/* 재생 버튼 + 진행 막대 + 반복·속도를 한 줄에 */}
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepTrack(-1)}
+                      className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-700 text-stone-300 hover:bg-stone-800"
+                      aria-label="이전 트랙"
+                    >
+                      <SkipBack size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={togglePlay}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-stone-950 hover:brightness-110"
+                      aria-label={playing ? '일시정지' : '재생'}
+                    >
+                      {playing ? <Pause size={15} /> : <Play size={15} className="ml-0.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepTrack(1)}
+                      className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-700 text-stone-300 hover:bg-stone-800"
+                      aria-label="다음 트랙"
+                    >
+                      <SkipForward size={13} />
+                    </button>
+                  </div>
 
-                <div className="mt-2 flex items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => stepTrack(-1)}
-                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-stone-700 text-stone-300 hover:bg-stone-800"
-                    aria-label="이전 트랙"
-                  >
-                    <SkipBack size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={togglePlay}
-                    className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500 text-stone-950 shadow-lg hover:brightness-110"
-                    aria-label={playing ? '일시정지' : '재생'}
-                  >
-                    {playing ? <Pause size={24} /> : <Play size={24} className="ml-0.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => stepTrack(1)}
-                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-stone-700 text-stone-300 hover:bg-stone-800"
-                    aria-label="다음 트랙"
-                  >
-                    <SkipForward size={18} />
-                  </button>
-                </div>
+                  <div className="flex min-w-[10rem] flex-1 items-center gap-1.5 text-[10px] tabular-nums text-stone-500">
+                    <span>{formatClock(selected.path === currentPath ? time.cur : 0)}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={time.dur || 0}
+                      step={0.1}
+                      value={selected.path === currentPath ? time.cur : 0}
+                      onChange={(e) => {
+                        const audio = audioRef.current
+                        if (audio && selected.path === currentPath) audio.currentTime = Number(e.target.value)
+                      }}
+                      className="h-1 min-w-0 flex-1 accent-amber-500"
+                      aria-label="재생 위치"
+                    />
+                    <span>{formatClock(selected.path === currentPath ? time.dur : 0)}</span>
+                  </div>
 
-                <div className="mt-3 flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => update({ loop: !state.loop })}
-                    className={[
-                      'inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold',
-                      state.loop
-                        ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                        : 'border-stone-700 text-stone-400',
-                    ].join(' ')}
-                  >
-                    <Repeat size={14} />
-                    반복
-                  </button>
-                  {/* 재생 속도: −/+ 버튼과 직접 입력 (음높이 유지) */}
-                  <span className="ml-1 shrink-0 text-[11px] text-stone-500">속도</span>
-                  <button
-                    type="button"
-                    onClick={() => update({ speed: clampSpeed(state.speed - SPEED_STEP) })}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-stone-700 text-stone-300 hover:bg-stone-800"
-                    aria-label="느리게"
-                  >
-                    −
-                  </button>
-                  <SpeedInput value={state.speed} onChange={(v) => update({ speed: v })} />
-                  <button
-                    type="button"
-                    onClick={() => update({ speed: clampSpeed(state.speed + SPEED_STEP) })}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-stone-700 text-stone-300 hover:bg-stone-800"
-                    aria-label="빠르게"
-                  >
-                    +
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => update({ loop: !state.loop })}
+                      className={[
+                        'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-bold',
+                        state.loop
+                          ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                          : 'border-stone-700 text-stone-400',
+                      ].join(' ')}
+                    >
+                      <Repeat size={12} />
+                      반복
+                    </button>
+                    {/* 재생 속도: −/+ 버튼과 직접 입력 (음높이 유지) */}
+                    <button
+                      type="button"
+                      onClick={() => update({ speed: clampSpeed(state.speed - SPEED_STEP) })}
+                      className="ml-1 flex h-7 w-6 shrink-0 items-center justify-center rounded-md border border-stone-700 text-xs text-stone-300 hover:bg-stone-800"
+                      aria-label="느리게"
+                    >
+                      −
+                    </button>
+                    <SpeedInput value={state.speed} onChange={(v) => update({ speed: v })} />
+                    <button
+                      type="button"
+                      onClick={() => update({ speed: clampSpeed(state.speed + SPEED_STEP) })}
+                      className="flex h-7 w-6 shrink-0 items-center justify-center rounded-md border border-stone-700 text-xs text-stone-300 hover:bg-stone-800"
+                      aria-label="빠르게"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
               </>
             )}
@@ -724,9 +787,9 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               type="button"
               disabled={source.status === 'loading'}
               onClick={() => (canPickFolder ? choosePlace() : fileRef.current?.click())}
-              className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700 disabled:opacity-60"
+              className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-stone-700 bg-stone-800/70 px-2 text-[11px] font-semibold text-stone-300 hover:bg-stone-700 disabled:opacity-60"
             >
-              <FolderOpen size={15} />
+              <FolderOpen size={12} />
               {source.status === 'ready' && source.name
                 ? `${source.name} · ${rawTracks.length}곡 · 바꾸기`
                 : canPickFolder
