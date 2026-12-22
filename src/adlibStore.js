@@ -3,6 +3,8 @@
  * - 음원은 유료 교재 자료라 저장소(GitHub)에 올리지 않고,
  *   PC의 음원 폴더 위치만 기억해 두었다가 그 자리에서 바로 읽는다.
  */
+import { PLAN } from './adlibPlan.js'
+
 const STATE_KEY = 'eguitar-adlib-state'
 
 export const KEYS = ['C', 'D', 'E', 'G', 'A']
@@ -421,6 +423,13 @@ export async function extractPdfLinks(file) {
   }
 }
 
+const DEMO_URL = /youtube\.com\/(playlist|watch)|youtu\.be\//
+
+/** 인쇄 쪽수 한 쪽에 걸린 시연 영상 링크 */
+export function pageDemoLinks(links, printedPage) {
+  return links.filter((l) => l.pdfPage === printedPage + PDF_PAGE_OFFSET && DEMO_URL.test(l.url)).slice(0, 1)
+}
+
 /** 챕터에 해당하는 시연 영상 링크 (다음 챕터 시작 전까지, YouTube 재생목록만, 중복 제거) */
 export function chapterDemoLinks(links, chapterId) {
   const idx = CHAPTERS.findIndex((c) => c.id === chapterId)
@@ -433,7 +442,7 @@ export function chapterDemoLinks(links, chapterId) {
   const seen = new Set()
   return links.filter((l) => {
     if (l.pdfPage < from || l.pdfPage >= to) return false
-    if (!/youtube\.com\/(playlist|watch)|youtu\.be\//.test(l.url)) return false
+    if (!DEMO_URL.test(l.url)) return false
     if (seen.has(l.url)) return false
     seen.add(l.url)
     return true
@@ -449,9 +458,19 @@ export function indexPickedFiles(fileList) {
   return Promise.all([indexFiles(items), findPdf(items)]).then(([tracks, pdf]) => ({ tracks, pdf }))
 }
 
+/**
+ * 마스터 표시 읽기. 없어진 블록의 표시는 세지 않는다.
+ * 예전에 단계로 나뉘었던 종합연습곡은 마지막 단계까지 마친 것만 한 곡의 표시로 옮긴다.
+ */
+function loadMastered(ids) {
+  if (!Array.isArray(ids)) return []
+  const now = ids.map((id) => String(id).replace(/ · (원래 속도로 연결|전체 연결)$/, ''))
+  return PLAN.filter((d) => now.includes(d.id)).map((d) => d.id)
+}
+
 /** 진행 상태 (챕터·키·완료 목록) */
 export function loadAdlibState() {
-  const fallback = { chapterId: 'ch1', group: 'BT01', key: 'C', genreIdx: 0, done: [], speed: 1, loop: true }
+  const fallback = { chapterId: 'ch1', group: 'BT01', key: 'C', genreIdx: 0, done: [], planId: PLAN[0].id, planMastered: [], speed: 1, loop: true }
   try {
     const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null')
     if (!raw || typeof raw !== 'object') return fallback
@@ -459,6 +478,8 @@ export function loadAdlibState() {
       ...fallback,
       ...raw,
       done: Array.isArray(raw.done) ? raw.done : [],
+      planId: String(raw.planId || PLAN[0].id).replace(/^(ch\d+:종합연습곡 \d) · .+$/, '$1'),
+      planMastered: loadMastered(raw.planMastered),
       // 속도는 저장하지 않고 앱을 열 때마다 1.00x에서 시작
       speed: 1,
     }

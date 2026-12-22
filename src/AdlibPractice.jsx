@@ -18,10 +18,12 @@ import {
   keepStorage,
   loadAdlibState,
   loadSavedDir,
+  pageDemoLinks,
   pickDir,
   saveAdlibState,
   summarizeAdlib,
 } from './adlibStore.js'
+import { PLAN } from './adlibPlan.js'
 
 const SPEED_MIN = 0.5
 const SPEED_MAX = 1
@@ -72,6 +74,7 @@ function escapeHtml(text) {
 function openBookWindow(existingWindow, pdfUrl, chapter, printedPage) {
   const pages = [{ label: `본문 p.${chapter.page}`, page: chapter.page }]
   if (chapter.lickPage) pages.push({ label: `릭 p.${chapter.lickPage}`, page: chapter.lickPage })
+  if (!pages.some((p) => p.page === printedPage)) pages.push({ label: `연습 p.${printedPage}`, page: printedPage })
   const src = (page) => `${pdfUrl}#page=${page + PDF_PAGE_OFFSET}&view=FitH`
   const title = `${chapter.title} · 기타 애드립의 공식`
   const html = `<!DOCTYPE html>
@@ -226,9 +229,9 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
 
   // 책은 1·2단계 참고 이미지처럼 화면 전체 크기 팝업 창으로 연다
   const bookWindowRef = useRef(null)
-  const openBookPage = (printedPage) => {
+  const openBookPage = (printedPage, bookChapter = chapter) => {
     if (!pdfUrl) return
-    const win = openBookWindow(bookWindowRef.current, pdfUrl, chapter, printedPage)
+    const win = openBookWindow(bookWindowRef.current, pdfUrl, bookChapter, printedPage)
     bookWindowRef.current = win
   }
 
@@ -386,12 +389,14 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     }
   }, [state.loop, state.speed])
 
-  // 선택이 바뀌면 트랙 교체 (재생 중이었으면 이어서 재생)
+  // 선택이 바뀌면 트랙 교체 (재생 중이었거나 '이 블록 재생'을 눌렀으면 이어서 재생)
+  const autoplayRef = useRef(false)
   useEffect(() => {
     if (!selected) return
     if (selected.path === currentPath) return
-    const wasPlaying = audioRef.current && !audioRef.current.paused
-    void loadTrack(selected, wasPlaying)
+    const autoplay = autoplayRef.current || (audioRef.current && !audioRef.current.paused)
+    autoplayRef.current = false
+    void loadTrack(selected, autoplay)
   }, [selected, currentPath, loadTrack])
 
   const togglePlay = async () => {
@@ -423,12 +428,78 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     update({ chapterId: id, group: ch.groups[0], genreIdx: 0 })
   }
 
-  const isDone = state.done.includes(chapter.id)
-  const demoLinks = chapterDemoLinks(pdfLinks, chapter.id)
-  const toggleDone = () => {
+  // 연습 블록: 고르면 그 블록의 챕터·트랙을 열고, 마스터는 표시만 한다 (자동으로 넘기지 않음)
+  const plan = PLAN.find((d) => d.id === state.planId) || PLAN[0]
+  const planChapter = getChapter(plan.chapterId)
+  const planMastered = state.planMastered.includes(plan.id)
+  const choosePlan = (d) => {
+    update({ planId: d.id, chapterId: d.chapterId, group: d.group, key: d.key, genreIdx: 0 })
+  }
+  const onPlanTrack =
+    chapter.id === plan.chapterId && group === plan.group && (!groupInfo.keyed || state.key === plan.key)
+  const hasTracks = rawTracks.length > 0
+  // 블록을 연습하는 동안은 그 블록의 트랙만, 챕터를 직접 골랐을 때는 챕터의 트랙을 모두 고를 수 있다
+  const onPlanGroup = chapter.id === plan.chapterId && group === plan.group
+  const groupChoices = [...(onPlanGroup ? [plan.group] : chapter.groups), ...(otherCount > 0 ? ['other'] : [])]
+  const playPlanTrack = () => {
+    if (!hasTracks) {
+      if (source.status === 'reconnect') void reconnect()
+      else if (canPickFolder) void choosePlace()
+      else fileRef.current?.click()
+    } else if (onPlanTrack) {
+      void togglePlay()
+    } else {
+      autoplayRef.current = tracks.some((t) => t.group === plan.group)
+      choosePlan(plan)
+    }
+  }
+  const togglePlanMastered = () => {
     update({
-      done: isDone ? state.done.filter((d) => d !== chapter.id) : [...state.done, chapter.id],
+      planMastered: planMastered ? state.planMastered.filter((id) => id !== plan.id) : [...state.planMastered, plan.id],
     })
+  }
+
+  /** 책 쪽·시연 영상 버튼. 연습 블록은 그 연습 쪽만, 챕터 직접 고르기는 챕터 전체를 보여 준다 */
+  const renderMaterials = (ch, practicePage, demoLinks, showChapterPage) => {
+    return (
+      <>
+        {pdfUrl && practicePage && (
+          <button
+            type="button"
+            onClick={() => openBookPage(practicePage, ch)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
+          >
+            <BookOpen size={14} />
+            연습 p.{practicePage}
+          </button>
+        )}
+        {pdfUrl && showChapterPage && (
+          <button
+            type="button"
+            onClick={() => openBookPage(ch.page, ch)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
+          >
+            <BookOpen size={14} />
+            본문 p.{ch.page}
+          </button>
+        )}
+        {demoLinks.map((link, i) => (
+          <button
+            key={link.url}
+            type="button"
+            onClick={() => {
+              const win = window.open(link.url, 'eguitar-adlib-demo')
+              if (!win) window.alert('팝업이 차단되었습니다. 주소창의 팝업 차단 아이콘에서 이 사이트를 허용해 주세요.')
+            }}
+            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 text-xs font-bold text-red-300 hover:bg-red-500/20"
+            title={`책 p.${link.pdfPage - PDF_PAGE_OFFSET} QR 시연 영상`}
+          >
+            <Video size={14} />
+            시연 영상 {demoLinks.length > 1 ? i + 1 : ''} · p.{link.pdfPage - PDF_PAGE_OFFSET}
+          </button>
+        ))}
+      </>
+    )
   }
 
   if (!open) return null
@@ -473,7 +544,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
           <div className="min-w-0">
             <p className={['font-bold text-amber-300', standalone ? 'text-lg sm:text-xl' : 'text-sm sm:text-base'].join(' ')}>Step 4 · 애드립 공식</p>
             <p className="mt-0.5 text-[11px] text-stone-500 sm:text-xs">
-              진도 {state.done.length}/{CHAPTERS.length} 완료
+              마스터 {state.planMastered.length}/{PLAN.length}개
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -509,116 +580,109 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               : 'flex flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-5'
           }
         >
-          {/* 챕터 선택 */}
-          <div className="grid grid-cols-7 gap-1.5">
-            {CHAPTERS.map((ch) => {
-              const active = ch.id === chapter.id
-              const done = state.done.includes(ch.id)
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => chooseChapter(ch.id)}
-                  className={[
-                    'flex h-10 items-center justify-center rounded-xl border text-sm font-bold tabular-nums',
-                    active
-                      ? 'border-amber-500 bg-amber-500 text-stone-950'
-                      : done
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                        : 'border-stone-700 bg-stone-900 text-stone-300',
-                  ].join(' ')}
-                  aria-label={ch.title}
-                >
-                  {ch.no === 'm' ? 'm' : Number(ch.no)}
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="rounded-2xl border border-stone-700/70 bg-stone-900/60 px-4 py-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[11px] text-stone-500">
-                  {chapter.no === 'm' ? '마이너' : `CHAPTER ${chapter.no}`} · 책 p.{chapter.page}
-                </p>
-                <p className="mt-0.5 text-base font-bold text-stone-100">{chapter.title}</p>
-                <p className="mt-0.5 text-xs text-stone-400">{chapter.sub}</p>
-                {pdfUrl && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openBookPage(chapter.page)}
-                      className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
-                    >
-                      <BookOpen size={14} />
-                      책 펼치기 p.{chapter.page}
-                    </button>
-                    {chapter.lickPage && (
-                      <button
-                        type="button"
-                        onClick={() => openBookPage(chapter.lickPage)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
-                      >
-                        <BookOpen size={14} />
-                        릭 p.{chapter.lickPage}
-                      </button>
+          {/* 연습 블록 */}
+          <section className="rounded-2xl border border-stone-700/70 bg-stone-900/60 px-4 py-3" aria-label="연습 블록">
+            <p className="text-xs font-bold text-stone-200">연습 블록 {PLAN.length}개</p>
+            <div className="mt-2 grid grid-cols-10 gap-1">
+              {PLAN.map((d, i) => {
+                // 장이 바뀌는 첫 블록에는 장 이름표를 붙인다
+                const startsChapter = d.chapterId !== PLAN[i - 1]?.chapterId
+                const chapterNo = getChapter(d.chapterId).no
+                const chapterLabel = chapterNo === 'm' ? '마이너' : `${Number(chapterNo)}장`
+                const mastered = state.planMastered.includes(d.id)
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => choosePlan(d)}
+                    title={`블록 ${d.no} · ${getChapter(d.chapterId).title} · ${d.title}`}
+                    aria-label={`블록 ${d.no}${startsChapter ? ` ${chapterLabel} 시작` : ''}${mastered ? ' 마스터함' : ''}`}
+                    aria-pressed={d.id === plan.id}
+                    className={[
+                      'relative flex h-10 flex-col items-center justify-center rounded-lg border text-xs font-bold leading-tight tabular-nums',
+                      mastered
+                        ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                        : startsChapter
+                          ? 'border-sky-500/60 bg-sky-500/10 text-stone-200'
+                          : 'border-stone-700 bg-stone-900 text-stone-400',
+                      d.id === plan.id ? 'ring-2 ring-amber-500' : '',
+                    ].join(' ')}
+                  >
+                    {startsChapter && <span className="whitespace-nowrap text-[8px] tracking-tighter text-sky-300 sm:text-[10px]">{chapterLabel}</span>}
+                    {d.no}
+                    {mastered && (
+                      <span className="absolute -bottom-1 -right-1 rounded-full bg-emerald-500 p-0.5 text-stone-950">
+                        <Check size={8} strokeWidth={4} />
+                      </span>
                     )}
-                  </div>
-                )}
-                {demoLinks.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {demoLinks.map((link, i) => (
-                      <button
-                        key={link.url}
-                        type="button"
-                        onClick={() => {
-                          const win = window.open(link.url, 'eguitar-adlib-demo')
-                          if (!win) window.alert('팝업이 차단되었습니다. 주소창의 팝업 차단 아이콘에서 이 사이트를 허용해 주세요.')
-                        }}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 text-xs font-bold text-red-300 hover:bg-red-500/20"
-                        title={`책 p.${link.pdfPage - PDF_PAGE_OFFSET} QR 시연 영상`}
-                      >
-                        <Video size={14} />
-                        시연 영상 {demoLinks.length > 1 ? i + 1 : ''} · p.{link.pdfPage - PDF_PAGE_OFFSET}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-stone-100">
+                  <span className="text-amber-300">블록 {plan.no}</span> · {plan.title}
+                </p>
+                <p className="mt-0.5 text-xs text-stone-400">
+                  {planChapter.no === 'm' ? '' : `${Number(planChapter.no)}장 `}
+                  {planChapter.title} · 책 p.{plan.page}
+                  {plan.pageEnd ? `–${plan.pageEnd}` : ''}
+                </p>
+                <p className="mt-0.5 text-xs text-stone-400">
+                  {GROUPS[plan.group].label}
+                  {GROUPS[plan.group].keyed ? `-${plan.key}` : ''} 트랙에 맞춰 연주
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={playPlanTrack}
+                    disabled={source.status === 'loading'}
+                    className="disabled:opacity-60 inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
+                  >
+                    {!hasTracks ? <FolderOpen size={14} /> : onPlanTrack && playing ? <Pause size={14} /> : <Play size={14} />}
+                    {!hasTracks ? '음원 폴더 연결' : onPlanTrack && playing ? '일시정지' : '이 블록 재생'}
+                  </button>
+                  {renderMaterials(planChapter, plan.page, pageDemoLinks(pdfLinks, plan.page), false)}
+                </div>
               </div>
               <button
                 type="button"
-                onClick={toggleDone}
+                onClick={togglePlanMastered}
+                aria-pressed={planMastered}
                 className={[
-                  'inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-bold',
-                  isDone
+                  'inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold',
+                  planMastered
                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
                     : 'border-stone-600 text-stone-300 hover:bg-stone-800',
                 ].join(' ')}
               >
                 <Check size={14} strokeWidth={2.5} />
-                {isDone ? '완료' : '완료 체크'}
+                {planMastered ? '마스터함' : '마스터 표시'}
               </button>
             </div>
-          </div>
+          </section>
 
-          {/* 트랙 그룹 */}
-          <div className="flex flex-wrap gap-1.5">
-            {[...chapter.groups, ...(otherCount > 0 ? ['other'] : [])].map((g) => (
-              <button
-                key={g}
-                type="button"
-                onClick={() => update({ group: g, genreIdx: 0 })}
-                className={[
-                  'rounded-xl border px-3 py-2 text-xs font-bold',
-                  g === group
-                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                    : 'border-stone-700 bg-stone-900 text-stone-400',
-                ].join(' ')}
-              >
-                {GROUPS[g].label}
-              </button>
-            ))}
-          </div>
+          {/* 트랙 그룹: 고를 것이 하나뿐이면 숨긴다 */}
+          {groupChoices.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {groupChoices.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => update({ group: g, genreIdx: 0 })}
+                  className={[
+                    'rounded-xl border px-3 py-2 text-xs font-bold',
+                    g === group
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-stone-700 bg-stone-900 text-stone-400',
+                  ].join(' ')}
+                >
+                  {GROUPS[g].label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {groupInfo.keyed && (
             <div>
@@ -780,6 +844,38 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
               </>
             )}
           </div>
+
+          {/* 챕터 직접 고르기: 연습 블록에 없는 1·2장도 여기서 연다 */}
+          <details className="rounded-xl border border-stone-700/70 bg-stone-900/60 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-semibold text-stone-400">
+              챕터 직접 고르기 · 지금 {chapter.no === 'm' ? '마이너' : `${Number(chapter.no)}장`}
+            </summary>
+            <div className="mt-2 grid grid-cols-7 gap-1.5">
+              {CHAPTERS.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => chooseChapter(ch.id)}
+                  aria-label={ch.title}
+                  aria-pressed={ch.id === chapter.id}
+                  className={[
+                    'flex h-10 items-center justify-center rounded-xl border text-sm font-bold tabular-nums',
+                    ch.id === chapter.id
+                      ? 'border-amber-500 bg-amber-500 text-stone-950'
+                      : 'border-stone-700 bg-stone-900 text-stone-300',
+                  ].join(' ')}
+                >
+                  {ch.no === 'm' ? 'm' : Number(ch.no)}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-stone-400">
+              {chapter.title} · {chapter.sub}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {renderMaterials(chapter, chapter.lickPage, chapterDemoLinks(pdfLinks, chapter.id), true)}
+            </div>
+          </details>
 
           {/* 음원 위치 */}
           <div className="flex flex-wrap items-center gap-2">
