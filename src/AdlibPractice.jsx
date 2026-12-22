@@ -281,6 +281,8 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     if (perm === 'granted') await loadFromDir(source.handle)
   }
 
+  const selectSource = () => (canPickFolder ? void choosePlace() : fileRef.current?.click())
+
   const handlePickFiles = async (event) => {
     const files = event.target.files
     if (!files || files.length === 0) return
@@ -442,11 +444,7 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
   const onPlanGroup = chapter.id === plan.chapterId && group === plan.group
   const groupChoices = [...(onPlanGroup ? [plan.group] : chapter.groups), ...(otherCount > 0 ? ['other'] : [])]
   const playPlanTrack = () => {
-    if (!hasTracks) {
-      if (source.status === 'reconnect') void reconnect()
-      else if (canPickFolder) void choosePlace()
-      else fileRef.current?.click()
-    } else if (onPlanTrack) {
+    if (onPlanTrack) {
       void togglePlay()
     } else {
       autoplayRef.current = tracks.some((t) => t.group === plan.group)
@@ -634,15 +632,16 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   {GROUPS[plan.group].keyed ? `-${plan.key}` : ''} 트랙에 맞춰 연주
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={playPlanTrack}
-                    disabled={source.status === 'loading'}
-                    className="disabled:opacity-60 inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
-                  >
-                    {!hasTracks ? <FolderOpen size={14} /> : onPlanTrack && playing ? <Pause size={14} /> : <Play size={14} />}
-                    {!hasTracks ? '음원 폴더 연결' : onPlanTrack && playing ? '일시정지' : '이 블록 재생'}
-                  </button>
+                  {hasTracks && (
+                    <button
+                      type="button"
+                      onClick={playPlanTrack}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-600 px-2.5 text-xs font-bold text-stone-300 hover:bg-stone-800"
+                    >
+                      {onPlanTrack && playing ? <Pause size={14} /> : <Play size={14} />}
+                      {onPlanTrack && playing ? '일시정지' : '이 블록 재생'}
+                    </button>
+                  )}
                   {renderMaterials(planChapter, plan.page, pageDemoLinks(pdfLinks, plan.page), false)}
                 </div>
               </div>
@@ -733,18 +732,27 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   음원 폴더 다시 연결
                 </button>
               </div>
-            ) : rawTracks.length === 0 ? (
-              <p className="text-center text-sm leading-relaxed text-stone-400">
-                {source.status === 'error'
-                  ? `읽기 실패: ${source.error}`
-                  : source.status === 'ready'
-                    ? '이 폴더에서 음원(mp3 또는 zip)을 찾지 못했습니다.'
-                    : '아직 음원 위치를 정하지 않았습니다.'}
-                <br />
-                <span className="text-xs text-stone-500">
-                  아래 버튼으로 백킹트랙 zip이 있는 폴더(예: E:\ai_project\eguitar\book)를 한 번 선택하세요.
-                </span>
-              </p>
+            ) : !hasTracks ? (
+              <div className="text-center">
+                <p className="text-sm text-stone-300">
+                  {source.status === 'error'
+                    ? `읽기 실패: ${source.error}`
+                    : source.status === 'ready'
+                      ? '이 폴더에서 음원(mp3 또는 zip)을 찾지 못했습니다.'
+                      : '아직 음원 위치를 정하지 않았습니다.'}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
+                  백킹트랙 zip과 교재 PDF가 있는 {canPickFolder ? '폴더를' : '곳에서 파일을'} 선택하세요.
+                </p>
+                <button
+                  type="button"
+                  onClick={selectSource}
+                  className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-4 text-sm font-bold text-stone-950 hover:brightness-110"
+                >
+                  <FolderOpen size={16} />
+                  {canPickFolder ? '음원 폴더 선택' : '음원 파일 선택'}
+                </button>
+              </div>
             ) : groupTracks.length === 0 ? (
               <p className="text-center text-sm text-stone-400">
                 이 조합의 트랙을 찾지 못했습니다.
@@ -877,31 +885,26 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
             </div>
           </details>
 
-          {/* 음원 위치 */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* 음원 위치: 연결된 뒤에만 '바꾸기'를 보여 준다 (연결 전 버튼은 재생기 자리에 하나) */}
+          {hasTracks && source.status === 'ready' && (
             <button
               type="button"
-              disabled={source.status === 'loading'}
-              onClick={() => (canPickFolder ? choosePlace() : fileRef.current?.click())}
-              className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-stone-700 bg-stone-800/70 px-2 text-[11px] font-semibold text-stone-300 hover:bg-stone-700 disabled:opacity-60"
+              onClick={selectSource}
+              className="inline-flex h-7 items-center justify-center gap-1 self-start rounded-md border border-stone-700 bg-stone-800/70 px-2 text-[11px] font-semibold text-stone-300 hover:bg-stone-700"
             >
               <FolderOpen size={12} />
-              {source.status === 'ready' && source.name
-                ? `${source.name} · ${rawTracks.length}곡 · 바꾸기`
-                : canPickFolder
-                  ? '음원 폴더 선택'
-                  : '음원 파일 선택'}
+              {source.name} · {rawTracks.length}곡 · 바꾸기
             </button>
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              accept=".mp3,.zip,.pdf,audio/mpeg,application/zip,application/pdf"
-              className="hidden"
-              onChange={handlePickFiles}
-            />
-          </div>
-          <p className="-mt-2 text-[10px] leading-relaxed text-stone-500">
+          )}
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept=".mp3,.zip,.pdf,audio/mpeg,application/zip,application/pdf"
+            className="hidden"
+            onChange={handlePickFiles}
+          />
+          <p className="text-[10px] leading-relaxed text-stone-500">
             {canPickFolder
               ? '음원과 교재 PDF는 복사하지 않고 고른 폴더에서 바로 읽습니다. zip도 압축을 풀 필요 없습니다. 폴더 위치는 이 PC 브라우저가 기억합니다.'
               : '이 브라우저는 폴더 기억을 지원하지 않아 접속할 때마다 파일을 골라야 합니다. PC 크롬이나 엣지를 쓰면 한 번만 고르면 됩니다.'}

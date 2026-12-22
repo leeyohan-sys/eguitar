@@ -470,13 +470,17 @@ function loadMastered(ids) {
 
 /** 진행 상태 (챕터·키·완료 목록) */
 export function loadAdlibState() {
-  const fallback = { chapterId: 'ch1', group: 'BT01', key: 'C', genreIdx: 0, done: [], planId: PLAN[0].id, planMastered: [], speed: 1, loop: true }
+  // 처음 열거나 블록이 생기기 전 기록이면 첫 블록의 챕터·트랙에서 시작
+  const { chapterId, group, key } = PLAN[0]
+  const start = { chapterId, group, key, genreIdx: 0 }
+  const fallback = { ...start, done: [], planId: PLAN[0].id, planMastered: [], speed: 1, loop: true }
   try {
     const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null')
     if (!raw || typeof raw !== 'object') return fallback
     return {
       ...fallback,
       ...raw,
+      ...(raw.planId ? null : start),
       done: Array.isArray(raw.done) ? raw.done : [],
       planId: String(raw.planId || PLAN[0].id).replace(/^(ch\d+:종합연습곡 \d) · .+$/, '$1'),
       planMastered: loadMastered(raw.planMastered),
