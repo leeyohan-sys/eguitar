@@ -66,80 +66,29 @@ function getFullscreenPopupFeatures() {
   ].join(',')
 }
 
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-}
-
 /** 교재 PDF를 화면 전체 팝업 창으로 열기 (PDF 쪽 번호 = 인쇄 쪽수 + 1) */
 function openBookWindow(existingWindow, pdfUrl, chapter, printedPage) {
   const pages = [{ label: `본문 p.${chapter.page}`, page: chapter.page }]
   if (chapter.lickPage) pages.push({ label: `릭 p.${chapter.lickPage}`, page: chapter.lickPage })
   if (!pages.some((p) => p.page === printedPage)) pages.push({ label: `연습 p.${printedPage}`, page: printedPage })
-  const src = (page) => `${pdfUrl}#page=${page + PDF_PAGE_OFFSET}&view=FitH`
-  const title = `${chapter.title} · 기타 애드립의 공식`
-  const html = `<!DOCTYPE html>
-<html lang="ko">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #0c0a09; color: #fafaf9; font-family: "Segoe UI", system-ui, sans-serif; }
-    body { display: flex; flex-direction: column; }
-    .toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 1rem; background: #1c1917; border-bottom: 1px solid #44403c; }
-    .title-text { margin-right: auto; font-size: 0.875rem; font-weight: 600; color: #fbbf24; }
-    .toolbar button { height: 2.25rem; padding: 0 0.75rem; border: 1px solid #57534e; border-radius: 0.5rem; background: #292524; color: #fafaf9; font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
-    .toolbar button:hover { border-color: #f59e0b; color: #fbbf24; }
-    .toolbar button.active { border-color: #f59e0b; background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
-    .toolbar button.close { width: 2.25rem; padding: 0; font-size: 1.125rem; }
-    iframe { flex: 1; width: 100%; border: 0; background: #1c1917; }
-  </style>
-</head>
-<body>
-  <div class="toolbar">
-    <span class="title-text">${escapeHtml(title)}</span>
-    ${pages
-      .map(
-        (p) =>
-          `<button type="button" data-src="${escapeHtml(src(p.page))}" class="${p.page === printedPage ? 'active' : ''}">${escapeHtml(p.label)}</button>`,
-      )
-      .join('')}
-    <button type="button" class="close" title="닫기" onclick="window.close()">✕</button>
-  </div>
-  <iframe id="book" title="기타 애드립의 공식" src="${escapeHtml(src(printedPage))}"></iframe>
-  <script>
-    document.querySelectorAll('button[data-src]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var frame = document.getElementById('book')
-        var next = frame.cloneNode()
-        next.src = btn.getAttribute('data-src')
-        frame.replaceWith(next)
-        document.querySelectorAll('button[data-src]').forEach(function (b) { b.classList.toggle('active', b === btn) })
-      })
-    })
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') window.close() })
-  </script>
-</body>
-</html>`
-
-  let popup = existingWindow && !existingWindow.closed ? existingWindow : null
-  if (!popup) {
-    popup = window.open('', 'eguitar-adlib-book', getFullscreenPopupFeatures())
-    if (!popup) {
-      window.alert('팝업이 차단되었습니다. 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 다시 눌러 주세요.')
-      return null
-    }
-    try {
-      popup.moveTo(0, 0)
-      popup.resizeTo(window.screen.availWidth, window.screen.availHeight)
-    } catch {
-      // 일부 브라우저는 창 크기 조절 제한
-    }
+  const params = new URLSearchParams({
+    book: '1',
+    src: pdfUrl,
+    title: `${chapter.title} · 기타 애드립의 공식`,
+    page: String(printedPage + PDF_PAGE_OFFSET),
+    pages: JSON.stringify(pages.map((p) => ({ label: p.label, page: p.page + PDF_PAGE_OFFSET }))),
+  })
+  const url = `${window.location.pathname}?${params}`
+  if (existingWindow && !existingWindow.closed) {
+    existingWindow.location.href = url
+    existingWindow.focus()
+    return existingWindow
   }
-  popup.document.open()
-  popup.document.write(html)
-  popup.document.close()
+  const popup = window.open(url, 'eguitar-adlib-book', getFullscreenPopupFeatures())
+  if (!popup) {
+    window.alert('팝업이 차단되었습니다. 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 다시 눌러 주세요.')
+    return null
+  }
   popup.focus()
   return popup
 }
