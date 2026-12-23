@@ -7,12 +7,17 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 /** 글꼴·이미지 해독용 부속 파일 위치 (vite.config.js 의 pdfjsAssets 가 내보냄) */
 const ASSETS = new URL(`${import.meta.env.BASE_URL}pdfjs/`, window.location.href).href
 const GAP = 8
-const ZOOM_KEY = 'eguitar-book-zoom'
-/** 1 = 한 쪽이 창 너비에 꽉 참, 0.5 = 두 쪽이 창 너비에 꽉 참 */
-const ZOOM_STEPS = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5, 2, 2.5, 3]
+const ZOOM_KEY = 'eguitar-book-view'
+/** 한 쪽 보기 크기. 1 = 창 너비에 꽉 참 */
+const ZOOM_STEPS = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5, 2, 2.5, 3]
+/** 한 쪽이 위아래로 다 보이는 크기 / 두 쪽이 나란히 다 보이는 크기 */
+const WHOLE = 'whole'
+const TWO = 'two'
 
 function loadZoom() {
-  const n = Number(localStorage.getItem(ZOOM_KEY))
+  const saved = localStorage.getItem(ZOOM_KEY)
+  if (saved === WHOLE || saved === TWO) return saved
+  const n = Number(saved)
   return ZOOM_STEPS.includes(n) ? n : 1
 }
 
@@ -110,7 +115,7 @@ function BookPage({ doc, number, width, ratio, rootRef }) {
 }
 
 /**
- * 교재 PDF 창 (?book=1). 축소해서 두 쪽이 들어가면 자동으로 두 쪽씩 나란히 보여 준다.
+ * 교재 PDF 창 (?book=1). 한 쪽이 다 보일 때까지 줄어들고, 더 줄이면 두 쪽씩 나란히 보여 준다.
  * 주소 값: src(PDF blob 주소), title, page(처음 볼 PDF 쪽), pages(이동 버튼 [{label, page}])
  */
 export default function BookWindow() {
@@ -136,7 +141,7 @@ export default function BookWindow() {
   const [ratios, setRatios] = useState([])
   const [failed, setFailed] = useState(!src)
   const [zoom, setZoom] = useState(loadZoom)
-  const [boxWidth, setBoxWidth] = useState(0)
+  const [box, setBox] = useState({ width: 0, height: 0 })
   const [active, setActive] = useState(startPage)
   /** 크기가 바뀌어도 보던 곳을 유지하기 위한 기준 (쪽, 그 쪽 안에서의 비율) */
   const anchorRef = useRef({ page: startPage, offset: 0 })
@@ -177,15 +182,28 @@ export default function BookWindow() {
 
   useLayoutEffect(() => {
     const root = rootRef.current
-    const measure = () => setBoxWidth(root.clientWidth)
+    const measure = () => setBox({ width: root.clientWidth, height: root.clientHeight })
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(root)
     return () => observer.disconnect()
   }, [])
 
-  const twoUp = zoom <= 0.5
-  const pageWidth = Math.max(50, Math.floor(zoom * (boxWidth + GAP) - GAP))
+  const maxRatio = ratios.length ? Math.max(...ratios) : 1
+  const wholeWidth = Math.min(box.width, Math.floor(box.height / maxRatio))
+  // 작은 것부터: 두 쪽 → 한 쪽 전체 → 그보다 큰 크기들
+  const levels = useMemo(
+    () => [TWO, WHOLE, ...ZOOM_STEPS.filter((z) => z > 1 || z * box.width > wholeWidth * 1.03)],
+    [box.width, wholeWidth],
+  )
+  // 창이 바뀌어 한 쪽 전체보다 작아진 크기는 한 쪽 전체로 본다
+  const level = levels.includes(zoom) ? zoom : WHOLE
+  const twoUp = level === TWO
+  const fitsHeight = twoUp || level === WHOLE
+  const pageWidth = Math.max(
+    50,
+    twoUp ? Math.min(wholeWidth, Math.floor((box.width - GAP) / 2)) : level === WHOLE ? wholeWidth : Math.floor(level * box.width),
+  )
   const rows = useMemo(() => toRows(ratios.length, twoUp), [ratios, twoUp])
 
   const scrollToAnchor = useCallback(() => {
@@ -200,9 +218,14 @@ export default function BookWindow() {
   // 크기·배치가 바뀌면 보던 쪽으로 다시 맞춤
   useLayoutEffect(() => {
     if (!doc) return
+    if (fitsHeight) {
+      // 쪽 전체가 보이도록 쪽 맨 위에 맞춤 (절반 넘게 내려가 있었으면 다음 쪽)
+      const { page, offset } = anchorRef.current
+      anchorRef.current = { page: offset > 0.5 ? Math.min(doc.numPages, page + 1) : page, offset: 0 }
+    }
     scrollToAnchor()
     rootRef.current.focus({ preventScroll: true })
-  }, [doc, pageWidth, twoUp, scrollToAnchor])
+  }, [doc, pageWidth, twoUp, fitsHeight, scrollToAnchor])
 
   /** 지금 화면 맨 위에 걸친 쪽을 기억. 두 쪽 보기에서는 보던 쪽이 그 줄에 있으면 그대로 둔다 */
   const rememberPlace = () => {
@@ -227,12 +250,11 @@ export default function BookWindow() {
 
   // 브라우저 확대 대신 책 크기를 바꾼다 (Ctrl+휠, Ctrl +/-/0)
   useEffect(() => {
-    const step = (dir) =>
-      setZoom((z) => {
-        const next = ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, Math.max(0, ZOOM_STEPS.indexOf(z) + dir))]
-        localStorage.setItem(ZOOM_KEY, String(next))
-        return next
-      })
+    const change = (next) => {
+      localStorage.setItem(ZOOM_KEY, String(next))
+      setZoom(next)
+    }
+    const step = (dir) => change(levels[Math.min(levels.length - 1, Math.max(0, levels.indexOf(level) + dir))])
     let wheel = 0
     const onWheel = (e) => {
       if (!e.ctrlKey) return
@@ -248,10 +270,8 @@ export default function BookWindow() {
       if (!e.ctrlKey) return
       if (e.key === '-') step(-1)
       else if (e.key === '+' || e.key === '=') step(1)
-      else if (e.key === '0') {
-        localStorage.setItem(ZOOM_KEY, '1')
-        setZoom(1)
-      } else return
+      else if (e.key === '0') change(1)
+      else return
       e.preventDefault()
     }
     window.addEventListener('wheel', onWheel, { passive: false })
@@ -260,7 +280,7 @@ export default function BookWindow() {
       window.removeEventListener('wheel', onWheel)
       window.removeEventListener('keydown', onKey)
     }
-  }, [])
+  }, [level, levels])
 
   return (
     <div className="flex h-dvh flex-col bg-stone-900">
@@ -293,7 +313,7 @@ export default function BookWindow() {
             {failed ? '교재를 열지 못했습니다. 이 창을 닫고 Step 4 창에서 책 버튼을 다시 눌러 주세요.' : '교재를 여는 중…'}
           </p>
         )}
-        {doc && boxWidth > 0 && (
+        {doc && box.width > 0 && (
           <div className="mx-auto flex w-max min-w-full flex-col items-center" style={{ gap: GAP }}>
             {rows.map((row) => (
               <div key={row[0]} className="flex items-start" style={{ gap: GAP }}>
