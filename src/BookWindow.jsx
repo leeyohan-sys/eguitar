@@ -21,11 +21,11 @@ function loadZoom() {
   return ZOOM_STEPS.includes(n) ? n : 1
 }
 
-/** 책 펼침처럼 묶기: 표지는 혼자, 그다음부터 (2,3), (4,5) … */
-function toRows(count, twoUp) {
+/** 두 쪽씩 묶기. left 쪽이 왼쪽에 오도록 짝을 맞춘다 (98 이면 98·99, 100·101 …) */
+function toRows(count, twoUp, left) {
   const rows = []
   for (let p = 1; p <= count; ) {
-    const row = twoUp && p > 1 && p < count ? [p, p + 1] : [p]
+    const row = twoUp && p % 2 === left % 2 && p < count ? [p, p + 1] : [p]
     rows.push(row)
     p += row.length
   }
@@ -143,6 +143,8 @@ export default function BookWindow() {
   const [zoom, setZoom] = useState(loadZoom)
   const [box, setBox] = useState({ width: 0, height: 0 })
   const [active, setActive] = useState(startPage)
+  /** 두 쪽 보기에서 왼쪽에 둘 쪽 */
+  const [leftPage, setLeftPage] = useState(startPage)
   /** 크기가 바뀌어도 보던 곳을 유지하기 위한 기준 (쪽, 그 쪽 안에서의 비율) */
   const anchorRef = useRef({ page: startPage, offset: 0 })
 
@@ -204,7 +206,7 @@ export default function BookWindow() {
     50,
     twoUp ? Math.min(wholeWidth, Math.floor((box.width - GAP) / 2)) : level === WHOLE ? wholeWidth : Math.floor(level * box.width),
   )
-  const rows = useMemo(() => toRows(ratios.length, twoUp), [ratios, twoUp])
+  const rows = useMemo(() => toRows(ratios.length, twoUp, leftPage), [ratios, twoUp, leftPage])
 
   const scrollToAnchor = useCallback(() => {
     const root = rootRef.current
@@ -225,7 +227,7 @@ export default function BookWindow() {
     }
     scrollToAnchor()
     rootRef.current.focus({ preventScroll: true })
-  }, [doc, pageWidth, twoUp, fitsHeight, scrollToAnchor])
+  }, [doc, pageWidth, rows, fitsHeight, scrollToAnchor])
 
   /** 지금 화면 맨 위에 걸친 쪽을 기억. 두 쪽 보기에서는 보던 쪽이 그 줄에 있으면 그대로 둔다 */
   const rememberPlace = () => {
@@ -241,14 +243,62 @@ export default function BookWindow() {
     }
   }
 
-  const goTo = (page) => {
-    setActive(page)
-    anchorRef.current = { page, offset: 0 }
-    scrollToAnchor()
-    rootRef.current.focus({ preventScroll: true })
+  const goTo = useCallback(
+    (page) => {
+      setActive(page)
+      setLeftPage(page)
+      anchorRef.current = { page, offset: 0 }
+      scrollToAnchor()
+      rootRef.current.focus({ preventScroll: true })
+    },
+    [scrollToAnchor],
+  )
+
+  /** 두 쪽 보기에서 쪽을 마우스로 끌어 자리 옮기기: 끈 쪽이 놓은 쪽 자리에 오고, 옆은 이어지는 쪽으로 채운다 */
+  const startDrag = (e) => {
+    if (!twoUp || e.button !== 0 || e.pointerType === 'touch') return
+    const el = e.target.closest('[data-page]')
+    if (!el) return
+    const page = Number(el.dataset.page)
+    const isRight = rows.some((row) => row[1] === page)
+    const startX = e.clientX
+    let dx = 0
+    let dragging = false
+    const onMove = (ev) => {
+      dx = ev.clientX - startX
+      if (!dragging && Math.abs(dx) < 6) return
+      dragging = true
+      el.style.transform = `translateX(${dx}px)`
+      el.style.zIndex = '10'
+      el.style.opacity = '0.85'
+    }
+    const finish = (ev) => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('blur', finish)
+      el.style.transform = ''
+      el.style.zIndex = ''
+      el.style.opacity = ''
+      if (!dragging) return
+      // 끌고 난 뒤 QR 링크가 눌리지 않게 막음
+      const stopClick = (ce) => {
+        ce.preventDefault()
+        ce.stopPropagation()
+      }
+      window.addEventListener('click', stopClick, { capture: true, once: true })
+      setTimeout(() => window.removeEventListener('click', stopClick, { capture: true }), 0)
+      if (ev.type !== 'pointerup' || Math.abs(dx) < el.offsetWidth * 0.2) return
+      if (isRight && dx < 0) goTo(page)
+      else if (!isRight && dx > 0 && page > 1) goTo(page - 1)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('blur', finish)
   }
 
-  // 브라우저 확대 대신 책 크기를 바꾼다 (Ctrl+휠, Ctrl +/-/0)
+  // 브라우저 확대 대신 책 크기를 바꾼다 (Ctrl+휠, Ctrl +/-/0). 쪽 전체 보기에서는 ←/→ 로 한 쪽씩 이동
   useEffect(() => {
     const change = (next) => {
       localStorage.setItem(ZOOM_KEY, String(next))
@@ -267,6 +317,12 @@ export default function BookWindow() {
     }
     const onKey = (e) => {
       if (e.key === 'Escape') window.close()
+      const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+      if (move && fitsHeight && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        const row = rows.find((pages) => pages.includes(anchorRef.current.page))
+        if (row) goTo(Math.min(ratios.length, Math.max(1, row[0] + move)))
+        e.preventDefault()
+      }
       if (!e.ctrlKey) return
       if (e.key === '-') step(-1)
       else if (e.key === '+' || e.key === '=') step(1)
@@ -280,7 +336,7 @@ export default function BookWindow() {
       window.removeEventListener('wheel', onWheel)
       window.removeEventListener('keydown', onKey)
     }
-  }, [level, levels])
+  }, [level, levels, fitsHeight, rows, ratios.length, goTo])
 
   return (
     <div className="flex h-dvh flex-col bg-stone-900">
@@ -305,7 +361,9 @@ export default function BookWindow() {
         ref={rootRef}
         tabIndex={-1}
         onScroll={rememberPlace}
-        className="relative min-h-0 flex-1 overflow-auto outline-none"
+        onPointerDown={startDrag}
+        onDragStart={(e) => e.preventDefault()}
+        className={`relative min-h-0 flex-1 overflow-auto outline-none ${twoUp ? 'cursor-grab select-none active:cursor-grabbing' : ''}`}
         style={{ scrollbarGutter: 'stable', overflowAnchor: 'none' }}
       >
         {!doc && (
