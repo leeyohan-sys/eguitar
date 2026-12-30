@@ -468,12 +468,18 @@ function loadMastered(ids) {
   return PLAN.filter((d) => now.includes(d.id)).map((d) => d.id)
 }
 
+/** 블록별 연습 횟수 읽기: { 블록 id: 1 이상의 정수 } */
+function loadCounts(counts) {
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return {}
+  return Object.fromEntries(Object.entries(counts).filter(([, n]) => Number.isInteger(n) && n > 0))
+}
+
 /** 진행 상태 (챕터·키·완료 목록) */
 export function loadAdlibState() {
   // 처음 열거나 블록이 생기기 전 기록이면 첫 블록의 챕터·트랙에서 시작
   const { chapterId, group, key } = PLAN[0]
   const start = { chapterId, group, key, genreIdx: 0 }
-  const fallback = { ...start, done: [], planId: PLAN[0].id, planMastered: [], speed: 1, loop: true }
+  const fallback = { ...start, done: [], planId: PLAN[0].id, planMastered: [], planCounts: {}, speed: 1, loop: true }
   try {
     const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null')
     if (!raw || typeof raw !== 'object') return fallback
@@ -484,6 +490,7 @@ export function loadAdlibState() {
       done: Array.isArray(raw.done) ? raw.done : [],
       planId: String(raw.planId || PLAN[0].id).replace(/^(ch\d+:종합연습곡 \d) · .+$/, '$1'),
       planMastered: loadMastered(raw.planMastered),
+      planCounts: loadCounts(raw.planCounts),
       // 속도는 저장하지 않고 앱을 열 때마다 1.00x에서 시작
       speed: 1,
     }

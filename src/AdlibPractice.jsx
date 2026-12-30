@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, Check, FolderOpen, Video, Pause, Play, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
+import { BookOpen, Check, FolderOpen, Minus, Video, Pause, Play, Plus, Repeat, SkipBack, SkipForward, X } from 'lucide-react'
 import {
   CHAPTERS,
   GROUPS,
@@ -406,6 +406,12 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
     })
   }
 
+  // 연습 횟수: 한 번 연습할 때마다 직접 +1 (잘못 누르면 −1). 마스터 표시와는 따로 센다
+  const planCount = state.planCounts[plan.id] || 0
+  const changePlanCount = (delta) => {
+    update({ planCounts: { ...state.planCounts, [plan.id]: Math.max(0, planCount + delta) } })
+  }
+
   /** 책 쪽·시연 영상 버튼. 연습 블록은 그 연습 쪽만, 챕터 직접 고르기는 챕터 전체를 보여 준다 */
   const renderMaterials = (ch, practicePage, demoLinks, showChapterPage) => {
     return (
@@ -537,16 +543,17 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                 const chapterNo = getChapter(d.chapterId).no
                 const chapterLabel = chapterNo === 'm' ? '마이너' : `${Number(chapterNo)}장`
                 const mastered = state.planMastered.includes(d.id)
+                const count = state.planCounts[d.id] || 0
                 return (
                   <button
                     key={d.id}
                     type="button"
                     onClick={() => choosePlan(d)}
                     title={`블록 ${d.no} · ${getChapter(d.chapterId).title} · ${d.title}`}
-                    aria-label={`블록 ${d.no}${startsChapter ? ` ${chapterLabel} 시작` : ''}${mastered ? ' 마스터함' : ''}`}
+                    aria-label={`블록 ${d.no}${startsChapter ? ` ${chapterLabel} 시작` : ''}${mastered ? ' 마스터함' : ''}${count > 0 ? ` 연습 ${count}회` : ''}`}
                     aria-pressed={d.id === plan.id}
                     className={[
-                      'relative flex h-10 flex-col items-center justify-center rounded-lg border text-xs font-bold leading-tight tabular-nums',
+                      'relative flex h-12 flex-col items-center justify-center rounded-lg border text-xs font-bold leading-tight tabular-nums',
                       mastered
                         ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
                         : startsChapter
@@ -557,6 +564,9 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   >
                     {startsChapter && <span className="whitespace-nowrap text-[8px] tracking-tighter text-sky-300 sm:text-[10px]">{chapterLabel}</span>}
                     {d.no}
+                    {count > 0 && (
+                      <span className="whitespace-nowrap text-[8px] tracking-tighter text-amber-300 sm:text-[10px]">{count}회</span>
+                    )}
                     {mastered && (
                       <span className="absolute -bottom-1 -right-1 rounded-full bg-emerald-500 p-0.5 text-stone-950">
                         <Check size={8} strokeWidth={4} />
@@ -594,20 +604,45 @@ export default function AdlibPractice({ open, onClose, onSummaryChange, timerTex
                   {renderMaterials(planChapter, plan.page, pageDemoLinks(pdfLinks, plan.page), false)}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={togglePlanMastered}
-                aria-pressed={planMastered}
-                className={[
-                  'inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold',
-                  planMastered
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                    : 'border-stone-600 text-stone-300 hover:bg-stone-800',
-                ].join(' ')}
-              >
-                <Check size={14} strokeWidth={2.5} />
-                {planMastered ? '마스터함' : '마스터 표시'}
-              </button>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1" role="group" aria-label="연습 횟수">
+                  <button
+                    type="button"
+                    onClick={() => changePlanCount(-1)}
+                    disabled={planCount === 0}
+                    className="flex h-10 w-9 items-center justify-center rounded-xl border border-stone-600 text-stone-300 hover:bg-stone-800 disabled:opacity-40"
+                    aria-label="연습 횟수 1회 빼기"
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <span className="min-w-9 text-center text-sm font-bold tabular-nums text-amber-300" aria-live="polite">
+                    {planCount}회
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => changePlanCount(1)}
+                    className="inline-flex h-10 items-center gap-1 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
+                    aria-label="연습 횟수 1회 더하기"
+                  >
+                    <Plus size={14} />
+                    연습했음
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={togglePlanMastered}
+                  aria-pressed={planMastered}
+                  className={[
+                    'inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold',
+                    planMastered
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                      : 'border-stone-600 text-stone-300 hover:bg-stone-800',
+                  ].join(' ')}
+                >
+                  <Check size={14} strokeWidth={2.5} />
+                  {planMastered ? '마스터함' : '마스터 표시'}
+                </button>
+              </div>
             </div>
           </section>
 
